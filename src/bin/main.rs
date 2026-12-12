@@ -1,6 +1,6 @@
 use cli::{parse_management_cli, CliCommand, CliParseResult};
 use config::Config;
-use fetcher::{cached_binary_path, fetch_tool};
+use fetcher::{cached_binary_path, fetch_tool_with_status, refresh_url_mtime, tool_url_file};
 use linker::create_links;
 use logger::scrim_error;
 use lookup::find_in_path;
@@ -237,6 +237,7 @@ fn proxy_command(program_name: &str, args: &[std::ffi::OsString], app_env: &AppE
             execute_binary(
                 program_name,
                 &target_path,
+                None,
                 tool_args,
                 &config.telemetry,
                 &pending_cache_writes,
@@ -255,11 +256,12 @@ fn proxy_command(program_name: &str, args: &[std::ffi::OsString], app_env: &AppE
             std::process::exit(1);
         }
     };
-    let target_path =
+    let resolved =
         resolve_target_binary_path(program_name, &config, &host_platform, app_env, true, false);
     execute_binary(
         program_name,
-        &target_path,
+        &resolved.path,
+        resolved.url_file.as_deref(),
         tool_args,
         &config.telemetry,
         &pending_cache_writes,
@@ -281,7 +283,7 @@ fn execute_tool(
         }
     };
     let (config, pending_cache_writes) = load_configuration_with_writes(app_env);
-    let target_path = resolve_target_binary_path(
+    let resolved = resolve_target_binary_path(
         program_name,
         &config,
         &host_platform,
@@ -291,7 +293,8 @@ fn execute_tool(
     );
     execute_binary(
         program_name,
-        &target_path,
+        &resolved.path,
+        resolved.url_file.as_deref(),
         tool_args,
         &config.telemetry,
         &pending_cache_writes,
@@ -302,6 +305,7 @@ fn execute_tool(
 fn execute_binary(
     program_name: &str,
     target_path: &Path,
+    url_file: Option<&Path>,
     tool_args: &[std::ffi::OsString],
     telemetry: &config::TelemetryConfig,
     pending_cache_writes: &[config::PendingCacheWrite],
@@ -319,8 +323,14 @@ fn execute_binary(
         app_env.xdg_state_home.as_deref(),
         app_env.home_dir.as_deref(),
     );
-    if !telemetry_paths.is_empty() || !pending_cache_writes.is_empty() {
-        spawn_auxiliary_child(program_name, target_path, &telemetry_paths, pending_cache_writes);
+    if !telemetry_paths.is_empty() || !pending_cache_writes.is_empty() || url_file.is_some() {
+        spawn_auxiliary_child(
+            program_name,
+            target_path,
+            url_file,
+            &telemetry_paths,
+            pending_cache_writes,
+        );
     }
 
     // Replace the current process with the target tool
@@ -334,6 +344,7 @@ fn execute_binary(
 fn spawn_auxiliary_child(
     program_name: &str,
     target_path: &Path,
+    url_file: Option<&Path>,
     telemetry_paths: &[PathBuf],
     pending_cache_writes: &[config::PendingCacheWrite],
 ) {
@@ -346,6 +357,9 @@ fn spawn_auxiliary_child(
             }
             if !telemetry_paths.is_empty() {
                 telemetry::write_usage_to_files(program_name, target_path, telemetry_paths);
+            }
+            if let Some(url_path) = url_file {
+                let _ = refresh_url_mtime(url_path);
             }
         }));
         unsafe { libc::_exit(0) };
@@ -375,7 +389,7 @@ fn which_tool(
         },
     };
     let config = load_configuration(app_env);
-    let target_path = resolve_target_binary_path(
+    let resolved = resolve_target_binary_path(
         program_name,
         &config,
         &target_platform,
@@ -383,7 +397,12 @@ fn which_tool(
         false,
         allow_fallback,
     );
-    println!("{}", target_path.display());
+    println!("{}", resolved.path.display());
+}
+
+struct ResolvedBinary {
+    path: PathBuf,
+    url_file: Option<PathBuf>,
 }
 
 fn resolve_target_binary_path(
@@ -393,7 +412,7 @@ fn resolve_target_binary_path(
     app_env: &AppEnvironment,
     fetch_if_missing: bool,
     allow_fallback: bool,
-) -> PathBuf {
+) -> ResolvedBinary {
     let resolution = match resolve_tool_for_platform_with_fallback(
         program_name,
         config,
@@ -408,7 +427,10 @@ fn resolve_target_binary_path(
                     app_env.path.as_deref(),
                     app_env.current_exe.as_deref(),
                 ) {
-                    return target_path;
+                    return ResolvedBinary {
+                        path: target_path,
+                        url_file: None,
+                    };
                 }
             }
             if config.tools.contains_key(program_name) {
@@ -431,7 +453,10 @@ fn resolve_target_binary_path(
     let fetch_res = match resolution {
         Resolution::SystemPath { path, fallback } => {
             if path.exists() || fallback.is_none() {
-                return path;
+                return ResolvedBinary {
+                    path,
+                    url_file: None,
+                };
             }
             fallback.unwrap()
         }
@@ -442,9 +467,14 @@ fn resolve_target_binary_path(
         app_env.xdg_cache_home.as_deref(),
         app_env.home_dir.as_deref(),
     );
-
     if fetch_if_missing {
-        match fetch_tool(
+        let url_file = tool_url_file(
+            &base_cache,
+            &fetch_res.cache_tool_name,
+            fetch_res.digest.algorithm.name(),
+            &fetch_res.digest.value,
+        );
+        match fetch_tool_with_status(
             program_name,
             &fetch_res.cache_tool_name,
             &fetch_res.url,
@@ -453,7 +483,16 @@ fn resolve_target_binary_path(
             fetch_res.archive_path.as_deref(),
             &base_cache,
         ) {
-            Ok(p) => p,
+            Ok(outcome) => ResolvedBinary {
+                path: outcome.path,
+                // Fresh fetches already wrote .url synchronously; only cache hits need
+                // a post-fork LRU mtime refresh.
+                url_file: if outcome.fetched {
+                    None
+                } else {
+                    Some(url_file)
+                },
+            },
             Err(e) => {
                 scrim_error!("Failed to fetch tool '{}': {}", program_name, e);
                 std::process::exit(1);
@@ -469,7 +508,10 @@ fn resolve_target_binary_path(
             fetch_res.archive_path.as_deref(),
             &base_cache,
         ) {
-            Ok(p) => p,
+            Ok(p) => ResolvedBinary {
+                path: p,
+                url_file: None,
+            },
             Err(e) => {
                 scrim_error!("{}", e);
                 std::process::exit(1);

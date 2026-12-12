@@ -1,4 +1,4 @@
-use fetcher::{cached_binary_path, fetch_tool, tool_cache_dir, tool_url_file};
+use fetcher::{cached_binary_path, fetch_tool, fetch_tool_with_status, tool_cache_dir, tool_url_file};
 use std::fs;
 use std::path::{Path, PathBuf};
 use sha2::{Digest, Sha256, Sha512};
@@ -576,4 +576,93 @@ fn test_fetch_tool_invalid_cache_tool_name_rejected() {
         let res_which = cached_binary_path(bad_name, "go", "https://example.com/bin", "sha256", "abc", None, &base_cache);
         assert!(res_which.is_err(), "Expected cached_binary_path error for invalid tool_name {:?}", bad_name);
     }
+}
+
+#[test]
+fn test_fetch_tool_with_status_reports_fetched_then_cache_hit() {
+    let temp = tempdir().unwrap();
+    let temp_path = temp.path();
+
+    let mock_src = temp_path.join("status_src");
+    fs::write(&mock_src, "#!/bin/sh\necho ok\n").unwrap();
+    let sha256 = format!("{:x}", Sha256::digest(fs::read(&mock_src).unwrap()));
+    let file_url = format!("file://{}", mock_src.to_str().unwrap());
+    let base_cache = temp_path.join("fake_home/.cache/scrim");
+
+    let first = fetch_tool_with_status(
+        "status_tool",
+        "status_tool",
+        &file_url,
+        "sha256",
+        &sha256,
+        None,
+        &base_cache,
+    )
+    .unwrap();
+    assert!(first.fetched, "First fetch should report fetched = true");
+    assert!(first.path.exists());
+
+    // Remove source file so the second call proves cache hit without touching source
+    fs::remove_file(&mock_src).unwrap();
+
+    let second = fetch_tool_with_status(
+        "status_tool",
+        "status_tool",
+        &file_url,
+        "sha256",
+        &sha256,
+        None,
+        &base_cache,
+    )
+    .unwrap();
+    assert!(!second.fetched, "Cache hit should report fetched = false");
+    assert_eq!(second.path, first.path);
+}
+
+#[test]
+fn test_fetch_tool_with_status_refreshes_stale_url_mtime_when_url_present() {
+    use std::time::{Duration, SystemTime};
+
+    let temp = tempdir().unwrap();
+    let temp_path = temp.path();
+
+    let mock_src = temp_path.join("stale_url_src");
+    fs::write(&mock_src, "#!/bin/sh\necho ok\n").unwrap();
+    let sha256 = format!("{:x}", Sha256::digest(fs::read(&mock_src).unwrap()));
+    let file_url = format!("file://{}", mock_src.to_str().unwrap());
+    let base_cache = temp_path.join("fake_home/.cache/scrim");
+
+    let url_file = tool_url_file(&base_cache, "stale_tool", "sha256", &sha256);
+    fs::create_dir_all(url_file.parent().unwrap()).unwrap();
+    let url_content = format!("{}\n", file_url);
+    fs::write(&url_file, &url_content).unwrap();
+
+    let past = SystemTime::now() - Duration::from_secs(3600);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&url_file)
+        .unwrap()
+        .set_modified(past)
+        .unwrap();
+    let backdated = fs::metadata(&url_file).unwrap().modified().unwrap();
+
+    let outcome = fetch_tool_with_status(
+        "stale_tool",
+        "stale_tool",
+        &file_url,
+        "sha256",
+        &sha256,
+        None,
+        &base_cache,
+    )
+    .unwrap();
+
+    assert!(outcome.fetched);
+    assert!(outcome.path.exists());
+    assert_eq!(fs::read_to_string(&url_file).unwrap(), url_content);
+    let refreshed = fs::metadata(&url_file).unwrap().modified().unwrap();
+    assert!(
+        refreshed > backdated,
+        "Fresh fetch must advance pre-existing stale .url mtime"
+    );
 }

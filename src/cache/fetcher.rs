@@ -16,6 +16,7 @@ fn cached_urls_contain(url_file: &Path, url: &str) -> bool {
 
 fn record_cached_url(url_file: &Path, url: &str) -> io::Result<()> {
     if cached_urls_contain(url_file, url) {
+        let _ = refresh_url_mtime(url_file);
         return Ok(());
     }
     let needs_leading_newline = if let Ok(content) = fs::read_to_string(url_file) {
@@ -36,7 +37,7 @@ fn record_cached_url(url_file: &Path, url: &str) -> io::Result<()> {
     Ok(())
 }
 
-pub use layout::{tool_cache_dir, tool_url_file};
+pub use layout::{refresh_url_mtime, tool_cache_dir, tool_url_file};
 
 pub fn cached_binary_path(
     tool_name: &str,
@@ -53,7 +54,15 @@ pub fn cached_binary_path(
     Ok(cache_dir.join(resolve_relative_bin_path(tool_name, url, archive_path)?))
 }
 
-pub fn fetch_tool(
+/// Outcome of a `fetch_tool_with_status` call, indicating whether the binary was newly downloaded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FetchOutcome {
+    pub path: PathBuf,
+    pub fetched: bool,
+}
+
+/// Ensures the requested tool is cached, returning its path and whether a network/file fetch occurred.
+pub fn fetch_tool_with_status(
     tool_name: &str,
     cache_tool_name: &str,
     url: &str,
@@ -61,7 +70,7 @@ pub fn fetch_tool(
     digest_value: &str,
     archive_path: Option<&str>,
     base_cache_dir: &Path,
-) -> Result<PathBuf, Box<dyn std::error::Error>> {
+) -> Result<FetchOutcome, Box<dyn std::error::Error>> {
     layout::validate_cache_tool_name(tool_name)?;
     layout::validate_cache_tool_name(cache_tool_name)?;
     let tool_dir = layout::tool_cache_root(base_cache_dir, cache_tool_name);
@@ -72,7 +81,10 @@ pub fn fetch_tool(
     let target_path = cache_dir.join(&rel_bin_path);
 
     if target_path.exists() && cached_urls_contain(&url_file, url) {
-        return Ok(target_path);
+        return Ok(FetchOutcome {
+            path: target_path,
+            fetched: false,
+        });
     }
 
     let archive_format = ArchiveFormat::from_url(url);
@@ -169,6 +181,30 @@ pub fn fetch_tool(
         record_cached_url(&url_file, url)?;
     }
 
-    Ok(target_path)
+    Ok(FetchOutcome {
+        path: target_path,
+        fetched: true,
+    })
+}
+
+pub fn fetch_tool(
+    tool_name: &str,
+    cache_tool_name: &str,
+    url: &str,
+    digest_algorithm: &str,
+    digest_value: &str,
+    archive_path: Option<&str>,
+    base_cache_dir: &Path,
+) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    fetch_tool_with_status(
+        tool_name,
+        cache_tool_name,
+        url,
+        digest_algorithm,
+        digest_value,
+        archive_path,
+        base_cache_dir,
+    )
+    .map(|outcome| outcome.path)
 }
 

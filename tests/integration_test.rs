@@ -4277,3 +4277,200 @@ tools:
     assert!(tools_root.join("alpha").join(format!("sha256:{}", standalone_sha256)).join("alpha").exists());
     assert!(tools_root.join("beta").join(format!("sha256:{}", standalone_sha256)).join("beta").exists());
 }
+
+#[test]
+fn test_e2e_post_fork_url_mtime_refresh_and_fault_tolerance() {
+    use std::time::{Duration, Instant, SystemTime};
+
+    let scrim_bin = find_scrim_bin();
+    let temp = tempdir().unwrap();
+    let temp_path = temp.path();
+
+    fs::create_dir_all(temp_path.join(".git")).unwrap();
+
+    let bundle_src = temp_path.join("lru_bundle_src");
+    fs::create_dir_all(bundle_src.join("bin")).unwrap();
+    write_executable(&bundle_src.join("bin/lru_tool"), "#!/bin/sh\necho \"lru_ok:$*\"\n");
+    write_executable(&bundle_src.join("bin/lru_sub"), "#!/bin/sh\necho \"lru_sub_ok:$*\"\n");
+    let bundle_tar = temp_path.join("lru_bundle.tar.gz");
+    let tar_status = Command::new("tar")
+        .arg("-czf")
+        .arg(&bundle_tar)
+        .arg("-C")
+        .arg(&bundle_src)
+        .arg("bin")
+        .status()
+        .expect("Failed to create bundle tar.gz");
+    assert!(tar_status.success());
+
+    let sha256 = compute_sha256(&bundle_tar);
+    let url = format!("file://{}", bundle_tar.to_str().unwrap());
+    let hybrid_sys_path = temp_path.join("hybrid_sys_bin");
+
+    let scrim_yaml = temp_path.join("scrim.yaml");
+    let config_content = format!(
+        r#"
+telemetry: false
+default_platform: linux-x86_64
+
+tools:
+  lru_tool:
+    url: "{}"
+    sha256: "{}"
+    archive_path: "bin/lru_tool"
+  lru_sub:
+    template: lru_tool
+    archive_path: "bin/lru_sub"
+  lru_hybrid:
+    system_path: "{}"
+    template: lru_tool
+    archive_path: "bin/lru_sub"
+"#,
+        url,
+        sha256,
+        hybrid_sys_path.to_str().unwrap(),
+    );
+    fs::write(&scrim_yaml, config_content).unwrap();
+
+    let shim_path = temp_path.join("lru_tool");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&scrim_bin, &shim_path).unwrap();
+
+    let cache_home = temp_path.join("fake_home");
+    let xdg_config = temp_path.join("xdg_config");
+    let xdg_state = temp_path.join("xdg_state");
+    fs::create_dir_all(&cache_home).unwrap();
+    fs::create_dir_all(&xdg_config).unwrap();
+    fs::create_dir_all(&xdg_state).unwrap();
+
+    let run_isolated = |bin: &Path, args: &[&str]| {
+        Command::new(bin)
+            .args(args)
+            .current_dir(temp_path)
+            .env("HOME", &cache_home)
+            .env("XDG_CONFIG_HOME", &xdg_config)
+            .env("XDG_STATE_HOME", &xdg_state)
+            .env_remove("XDG_CACHE_HOME")
+            .output()
+            .unwrap()
+    };
+
+    // 1. Initial execution populates the cache and .url file
+    let init_out = run_isolated(&shim_path, &["init"]);
+    assert!(init_out.status.success());
+
+    let url_file = cache_home
+        .join(".cache/scrim/tools/lru_tool")
+        .join(format!("sha256:{}.url", sha256));
+    assert!(url_file.exists());
+    let expected_url_content = fs::read_to_string(&url_file).unwrap();
+
+    let backdate_url = || {
+        let past = SystemTime::now() - Duration::from_secs(3600);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&url_file)
+            .unwrap()
+            .set_modified(past)
+            .unwrap();
+        fs::metadata(&url_file).unwrap().modified().unwrap()
+    };
+
+    let wait_for_mtime_advance = |baseline: SystemTime, label: &str| {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(5) {
+            if fs::metadata(&url_file).unwrap().modified().unwrap() > baseline {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("Expected {} to refresh .url mtime post-fork", label);
+    };
+
+    // 2. `scrim which` (direct and templated) must NOT touch .url mtime
+    let backdated_which = backdate_url();
+    let which_out = run_isolated(&scrim_bin, &["which", "lru_tool"]);
+    assert!(which_out.status.success());
+    assert_eq!(
+        fs::metadata(&url_file).unwrap().modified().unwrap(),
+        backdated_which,
+        "scrim which must not alter .url mtime"
+    );
+    let which_sub = run_isolated(&scrim_bin, &["which", "lru_sub"]);
+    assert!(which_sub.status.success());
+    assert_eq!(
+        fs::metadata(&url_file).unwrap().modified().unwrap(),
+        backdated_which,
+        "scrim which on templated tool must not alter .url mtime"
+    );
+
+    // 3. Proxy shim execution refreshes .url mtime post-fork without modifying contents
+    let backdated_shim = backdate_url();
+    let shim_out = run_isolated(&shim_path, &["via_shim"]);
+    assert!(shim_out.status.success());
+    assert_eq!(String::from_utf8_lossy(&shim_out.stdout), "lru_ok:via_shim\n");
+    wait_for_mtime_advance(backdated_shim, "proxy shim execution");
+    assert_eq!(fs::read_to_string(&url_file).unwrap(), expected_url_content);
+
+    // 4. `scrim run` refreshes .url mtime post-fork
+    let backdated_run = backdate_url();
+    let run_out = run_isolated(&scrim_bin, &["run", "lru_tool", "via_run"]);
+    assert!(run_out.status.success());
+    assert_eq!(String::from_utf8_lossy(&run_out.stdout), "lru_ok:via_run\n");
+    wait_for_mtime_advance(backdated_run, "scrim run execution");
+
+    // 5. Templated tool execution refreshes the template's .url mtime post-fork
+    let backdated_tmpl = backdate_url();
+    let tmpl_out = run_isolated(&scrim_bin, &["run", "lru_sub", "via_tmpl"]);
+    assert!(tmpl_out.status.success());
+    assert_eq!(String::from_utf8_lossy(&tmpl_out.stdout), "lru_sub_ok:via_tmpl\n");
+    wait_for_mtime_advance(backdated_tmpl, "templated tool execution");
+
+    // 6. Hybrid tool when system_path is missing falls back to cache and refreshes template's .url mtime
+    let backdated_hybrid_miss = backdate_url();
+    let hybrid_miss_out = run_isolated(&scrim_bin, &["run", "lru_hybrid", "fallback"]);
+    assert!(hybrid_miss_out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&hybrid_miss_out.stdout),
+        "lru_sub_ok:fallback\n"
+    );
+    wait_for_mtime_advance(backdated_hybrid_miss, "hybrid missing system_path fallback");
+
+    // 7. Hybrid tool when system_path exists uses local binary and does NOT touch .url mtime
+    write_executable(&hybrid_sys_path, "#!/bin/sh\necho \"hybrid_sys:$*\"\n");
+    let backdated_hybrid_hit = backdate_url();
+    let hybrid_hit_out = run_isolated(&scrim_bin, &["run", "lru_hybrid", "local"]);
+    assert!(hybrid_hit_out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&hybrid_hit_out.stdout),
+        "hybrid_sys:local\n"
+    );
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(
+        fs::metadata(&url_file).unwrap().modified().unwrap(),
+        backdated_hybrid_hit,
+        "Hybrid system_path hit must not refresh fallback .url mtime"
+    );
+
+    // 8. Read-only .url (0o444) must never block or fail tool execution
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = fs::metadata(&url_file).unwrap().permissions();
+        perms.set_mode(0o444);
+        let _ = fs::set_permissions(&url_file, perms);
+
+        let ro_out = run_isolated(&shim_path, &["readonly_ok"]);
+        assert!(ro_out.status.success());
+        assert_eq!(String::from_utf8_lossy(&ro_out.stdout), "lru_ok:readonly_ok\n");
+        assert!(
+            ro_out.stderr.is_empty(),
+            "Read-only .url failure must be silently ignored, got stderr: {}",
+            String::from_utf8_lossy(&ro_out.stderr)
+        );
+
+        let mut rw_perms = fs::metadata(&url_file).unwrap().permissions();
+        rw_perms.set_mode(0o644);
+        let _ = fs::set_permissions(&url_file, rw_perms);
+    }
+}
