@@ -9,6 +9,7 @@ rust_library(
     deps = [
         ":archive",
         ":hashing",
+        ":layout",
         "//src/logger",
         "@crates//:tempfile",
         "@crates//:ureq",
@@ -25,6 +26,22 @@ rust_test(
         "@crates//:sha2",
         "@crates//:tar",
         "@crates//:tempfile",
+    ],
+)
+
+rust_library(
+    name = "layout",
+    srcs = ["layout.rs"],
+    crate_root = "layout.rs",
+    edition = "2021",
+)
+
+rust_test(
+    name = "layout_test",
+    srcs = ["layout_test.rs"],
+    edition = "2021",
+    deps = [
+        ":layout",
     ],
 )
 

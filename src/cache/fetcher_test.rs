@@ -1,4 +1,4 @@
-use fetcher::{cached_binary_path, fetch_tool, tool_cache_dir};
+use fetcher::{cached_binary_path, fetch_tool, tool_cache_dir, tool_url_file};
 use std::fs;
 use std::path::{Path, PathBuf};
 use sha2::{Digest, Sha256, Sha512};
@@ -8,12 +8,12 @@ use tempfile::tempdir;
 fn test_tool_cache_dir() {
     let base = Path::new("/home/user/.cache/scrim");
     assert_eq!(
-        tool_cache_dir(base, "sha256", "abc12345"),
-        PathBuf::from("/home/user/.cache/scrim/tools/sha256:abc12345")
+        tool_cache_dir(base, "go", "sha256", "abc12345"),
+        PathBuf::from("/home/user/.cache/scrim/tools/go/sha256:abc12345")
     );
     assert_eq!(
-        tool_cache_dir(base, "sha512", "def67890"),
-        PathBuf::from("/home/user/.cache/scrim/tools/sha512:def67890")
+        tool_cache_dir(base, "node", "sha512", "def67890"),
+        PathBuf::from("/home/user/.cache/scrim/tools/node/sha512:def67890")
     );
 }
 
@@ -21,24 +21,32 @@ fn test_tool_cache_dir() {
 fn test_cached_binary_path_archive_and_binary() {
     let dir = Path::new("/cache");
     // Non-archive
-    let p1 = cached_binary_path("mytool", "https://example.com/bin", "sha256", "1234", None, dir).unwrap();
-    assert_eq!(p1, PathBuf::from("/cache/tools/sha256:1234/mytool"));
+    let p1 = cached_binary_path("mytool", "mytool", "https://example.com/bin", "sha256", "1234", None, dir).unwrap();
+    assert_eq!(p1, PathBuf::from("/cache/tools/mytool/sha256:1234/mytool"));
 
     // Archive with custom path
-    let p2 = cached_binary_path("mytool", "https://example.com/bin.tar.gz", "sha256", "1234", Some("sub/bin"), dir).unwrap();
-    assert_eq!(p2, PathBuf::from("/cache/tools/sha256:1234/sub/bin"));
+    let p2 = cached_binary_path("mytool", "mytool", "https://example.com/bin.tar.gz", "sha256", "1234", Some("sub/bin"), dir).unwrap();
+    assert_eq!(p2, PathBuf::from("/cache/tools/mytool/sha256:1234/sub/bin"));
 
     // Archive with default path
-    let p3 = cached_binary_path("mytool", "https://example.com/bin.tar.gz", "sha256", "1234", None, dir).unwrap();
-    assert_eq!(p3, PathBuf::from("/cache/tools/sha256:1234/mytool"));
+    let p3 = cached_binary_path("mytool", "mytool", "https://example.com/bin.tar.gz", "sha256", "1234", None, dir).unwrap();
+    assert_eq!(p3, PathBuf::from("/cache/tools/mytool/sha256:1234/mytool"));
 
     // AppImage default path
-    let p4 = cached_binary_path("mytool", "https://example.com/pkg.AppImage", "sha256", "1234", None, dir).unwrap();
-    assert_eq!(p4, PathBuf::from("/cache/tools/sha256:1234/AppRun"));
+    let p4 = cached_binary_path("mytool", "mytool", "https://example.com/pkg.AppImage", "sha256", "1234", None, dir).unwrap();
+    assert_eq!(p4, PathBuf::from("/cache/tools/mytool/sha256:1234/AppRun"));
+
+    // Templated tool uses template cache directory
+    let p5 = cached_binary_path("gofmt", "go", "https://example.com/go.tar.gz", "sha256", "1234", Some("go/bin/gofmt"), dir).unwrap();
+    assert_eq!(p5, PathBuf::from("/cache/tools/go/sha256:1234/go/bin/gofmt"));
 
     // Invalid archive paths
-    assert!(cached_binary_path("mytool", "https://example.com/bin.tar.gz", "sha256", "1234", Some("/abs/path"), dir).is_err());
-    assert!(cached_binary_path("mytool", "https://example.com/bin.tar.gz", "sha256", "1234", Some("sub/../bad"), dir).is_err());
+    assert!(cached_binary_path("mytool", "mytool", "https://example.com/bin.tar.gz", "sha256", "1234", Some("/abs/path"), dir).is_err());
+    assert!(cached_binary_path("mytool", "mytool", "https://example.com/bin.tar.gz", "sha256", "1234", Some("sub/../bad"), dir).is_err());
+    // Invalid cache_tool_name
+    assert!(cached_binary_path("mytool", "", "https://example.com/bin", "sha256", "1234", None, dir).is_err());
+    assert!(cached_binary_path("mytool", "..", "https://example.com/bin", "sha256", "1234", None, dir).is_err());
+    assert!(cached_binary_path("mytool", "a/b", "https://example.com/bin", "sha256", "1234", None, dir).is_err());
 }
 
 #[test]
@@ -58,15 +66,15 @@ fn test_fetch_tool_success() {
     let base_cache = fake_home.join(".cache/scrim");
 
     let file_url = format!("file://{}", mock_src.to_str().unwrap());
-    let result = fetch_tool("my_test_tool", &file_url, "sha256", &sha256, None, &base_cache);
+    let result = fetch_tool("my_test_tool", "my_test_tool", &file_url, "sha256", &sha256, None, &base_cache);
 
     assert!(result.is_ok());
     let target_path = result.unwrap();
     assert!(target_path.exists());
-    assert!(target_path.to_str().unwrap().contains("fake_home/.cache/scrim/tools/"));
+    assert!(target_path.to_str().unwrap().contains("fake_home/.cache/scrim/tools/my_test_tool/"));
     assert!(target_path.to_str().unwrap().ends_with("my_test_tool"));
 
-    let url_file = fake_home.join(".cache/scrim/tools").join(format!("sha256:{}.url", sha256));
+    let url_file = tool_url_file(&base_cache, "my_test_tool", "sha256", &sha256);
     assert!(url_file.exists());
     assert_eq!(fs::read_to_string(&url_file).unwrap().trim(), file_url.trim());
 
@@ -96,7 +104,7 @@ fn test_fetch_tool_sha_mismatch() {
     let base_cache = fake_home.join(".cache/scrim");
 
     let file_url = format!("file://{}", mock_src.to_str().unwrap());
-    let result = fetch_tool("my_test_tool", &file_url, "sha256", "incorrect_sha_hash", None, &base_cache);
+    let result = fetch_tool("my_test_tool", "my_test_tool", &file_url, "sha256", "incorrect_sha_hash", None, &base_cache);
 
     assert!(result.is_err());
     let err_msg = result.err().unwrap().to_string();
@@ -122,19 +130,19 @@ fn test_fetch_tool_sha512_success_and_mismatch() {
     let base_cache = fake_home.join(".cache/scrim");
 
     let file_url = format!("file://{}", mock_src.to_str().unwrap());
-    let result = fetch_tool("my_sha512_tool", &file_url, "sha512", &sha512, None, &base_cache);
+    let result = fetch_tool("my_sha512_tool", "my_sha512_tool", &file_url, "sha512", &sha512, None, &base_cache);
 
     assert!(result.is_ok());
     let target_path = result.unwrap();
     assert!(target_path.exists());
-    assert!(target_path.to_str().unwrap().contains("fake_home/.cache/scrim/tools/"));
+    assert!(target_path.to_str().unwrap().contains("fake_home/.cache/scrim/tools/my_sha512_tool/"));
 
-    let url_file = fake_home.join(".cache/scrim/tools").join(format!("sha512:{}.url", sha512));
+    let url_file = tool_url_file(&base_cache, "my_sha512_tool", "sha512", &sha512);
     assert!(url_file.exists());
     assert_eq!(fs::read_to_string(&url_file).unwrap().trim(), file_url.trim());
 
     // Now test mismatch with sha512
-    let result_bad = fetch_tool("my_sha512_tool", &file_url, "sha512", "bad_hash", None, &base_cache);
+    let result_bad = fetch_tool("my_sha512_tool", "my_sha512_tool", &file_url, "sha512", "bad_hash", None, &base_cache);
     assert!(result_bad.is_err());
     let err_msg = result_bad.err().unwrap().to_string();
     assert!(err_msg.contains("SHA512 verification failed for my_sha512_tool."));
@@ -149,7 +157,7 @@ fn test_fetch_tool_download_failure() {
     let base_cache = fake_home.join(".cache/scrim");
 
     let file_url = "file:///tmp/this_file_does_not_exist_scrim_test_12345";
-    let result = fetch_tool("my_test_tool", file_url, "sha256", "any_sha256", None, &base_cache);
+    let result = fetch_tool("my_test_tool", "my_test_tool", file_url, "sha256", "any_sha256", None, &base_cache);
 
     assert!(result.is_err());
     let err_msg = result.err().unwrap().to_string();
@@ -176,7 +184,7 @@ fn test_fetch_tool_http_404_failure() {
     });
 
     let url = format!("http://127.0.0.1:{}/not_found", port);
-    let result = fetch_tool("my_test_tool", &url, "sha256", "any_sha256", None, &base_cache);
+    let result = fetch_tool("my_test_tool", "my_test_tool", &url, "sha256", "any_sha256", None, &base_cache);
 
     assert!(result.is_err());
     let err_msg = result.err().unwrap().to_string();
@@ -190,7 +198,7 @@ fn test_fetch_tool_network_error() {
     let base_cache = fake_home.join(".cache/scrim");
 
     let url = "http://127.0.0.1:1";
-    let result = fetch_tool("my_test_tool", url, "sha256", "any_sha256", None, &base_cache);
+    let result = fetch_tool("my_test_tool", "my_test_tool", url, "sha256", "any_sha256", None, &base_cache);
 
     assert!(result.is_err());
     let err_msg = result.err().unwrap().to_string();
@@ -223,12 +231,12 @@ fn test_fetch_tool_tar_gz_success() {
     let base_cache = fake_home.join(".cache/scrim");
 
     let file_url = format!("file://{}", tar_gz_path.to_str().unwrap());
-    let result = fetch_tool("my_test_tool", &file_url, "sha256", &sha256, Some("bin/mytool"), &base_cache);
+    let result = fetch_tool("my_test_tool", "my_test_tool", &file_url, "sha256", &sha256, Some("bin/mytool"), &base_cache);
 
     assert!(result.is_ok());
     let target_path = result.unwrap();
     assert!(target_path.exists());
-    assert!(target_path.to_str().unwrap().contains("fake_home/.cache/scrim/tools/"));
+    assert!(target_path.to_str().unwrap().contains("fake_home/.cache/scrim/tools/my_test_tool/"));
     assert!(target_path.to_str().unwrap().ends_with("bin/mytool"));
 
     #[cfg(unix)]
@@ -249,12 +257,12 @@ fn test_fetch_tool_archive_path_validation() {
     let url = "https://example.com/tool.tar.gz";
 
     // Test absolute path
-    let res_absolute = fetch_tool("my_tool", url, "sha256", "any_sha", Some("/absolute/path"), &base_cache);
+    let res_absolute = fetch_tool("my_tool", "my_tool", url, "sha256", "any_sha", Some("/absolute/path"), &base_cache);
     assert!(res_absolute.is_err());
     assert!(res_absolute.err().unwrap().to_string().contains("must be a relative path"));
 
     // Test '..' traversal
-    let res_traversal = fetch_tool("my_tool", url, "sha256", "any_sha", Some("bin/../secret"), &base_cache);
+    let res_traversal = fetch_tool("my_tool", "my_tool", url, "sha256", "any_sha", Some("bin/../secret"), &base_cache);
     assert!(res_traversal.is_err());
     assert!(res_traversal.err().unwrap().to_string().contains("without '..'"));
 }
@@ -289,7 +297,7 @@ fn test_fetch_tool_http_streaming_success() {
     let base_cache = fake_home.join(".cache/scrim");
 
     let url = format!("http://127.0.0.1:{}/binary", port);
-    let result = fetch_tool("http_tool", &url, "sha256", &sha256, None, &base_cache);
+    let result = fetch_tool("http_tool", "http_tool", &url, "sha256", &sha256, None, &base_cache);
 
     assert!(result.is_ok());
     let target_path = result.unwrap();
@@ -330,7 +338,7 @@ fn test_fetch_tool_http_ipv6_streaming_success() {
     let base_cache = fake_home.join(".cache/scrim");
 
     let url = format!("http://[::1]:{}/binary", port);
-    let result = fetch_tool("http_tool_ipv6", &url, "sha256", &sha256, None, &base_cache);
+    let result = fetch_tool("http_tool_ipv6", "http_tool_ipv6", &url, "sha256", &sha256, None, &base_cache);
 
     assert!(result.is_ok(), "Failed IPv6 fetch: {:?}", result.err());
     let target_path = result.unwrap();
@@ -346,7 +354,7 @@ fn test_fetch_tool_http_ipv6_network_error() {
 
     // Port 1 on IPv6 loopback is not listening
     let url = "http://[::1]:1";
-    let result = fetch_tool("ipv6_error_tool", url, "sha256", "any_sha256", None, &base_cache);
+    let result = fetch_tool("ipv6_error_tool", "ipv6_error_tool", url, "sha256", "any_sha256", None, &base_cache);
 
     assert!(result.is_err());
     let err_msg = result.err().unwrap().to_string();
@@ -361,15 +369,15 @@ fn test_fetch_tool_existing_cache_fast_path() {
     let base_cache = fake_home.join(".cache/scrim");
 
     let sha256 = "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef";
-    let cache_dir = tool_cache_dir(&base_cache, "sha256", sha256);
+    let cache_dir = tool_cache_dir(&base_cache, "cached_tool", "sha256", sha256);
     fs::create_dir_all(&cache_dir).unwrap();
     let cached_bin = cache_dir.join("cached_tool");
     fs::write(&cached_bin, b"already cached").unwrap();
 
-    let url_file = fake_home.join(".cache/scrim/tools").join(format!("sha256:{}.url", sha256));
+    let url_file = tool_url_file(&base_cache, "cached_tool", "sha256", sha256);
     fs::write(&url_file, "http://invalid.invalid/never_called\n").unwrap();
 
-    let result = fetch_tool("cached_tool", "http://invalid.invalid/never_called", "sha256", sha256, None, &base_cache);
+    let result = fetch_tool("cached_tool", "cached_tool", "http://invalid.invalid/never_called", "sha256", sha256, None, &base_cache);
 
     assert!(result.is_ok());
     assert_eq!(result.unwrap(), cached_bin);
@@ -383,13 +391,13 @@ fn test_fetch_tool_existing_cache_missing_url_file_downloads() {
     let base_cache = fake_home.join(".cache/scrim");
 
     let sha256 = "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef";
-    let cache_dir = tool_cache_dir(&base_cache, "sha256", sha256);
+    let cache_dir = tool_cache_dir(&base_cache, "cached_tool", "sha256", sha256);
     fs::create_dir_all(&cache_dir).unwrap();
     let cached_bin = cache_dir.join("cached_tool");
     fs::write(&cached_bin, b"already cached").unwrap();
 
     // Without <sha256>.url, fetch_tool must not return the cached binary and must attempt download
-    let result = fetch_tool("cached_tool", "http://invalid.invalid/never_called", "sha256", sha256, None, &base_cache);
+    let result = fetch_tool("cached_tool", "cached_tool", "http://invalid.invalid/never_called", "sha256", sha256, None, &base_cache);
 
     assert!(result.is_err());
     assert!(result.err().unwrap().to_string().contains("Failed to download tool"));
@@ -403,16 +411,16 @@ fn test_fetch_tool_existing_cache_mismatched_url_downloads() {
     let base_cache = fake_home.join(".cache/scrim");
 
     let sha256 = "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef";
-    let cache_dir = tool_cache_dir(&base_cache, "sha256", sha256);
+    let cache_dir = tool_cache_dir(&base_cache, "cached_tool", "sha256", sha256);
     fs::create_dir_all(&cache_dir).unwrap();
     let cached_bin = cache_dir.join("cached_tool");
     fs::write(&cached_bin, b"already cached").unwrap();
 
-    let url_file = fake_home.join(".cache/scrim/tools").join(format!("sha256:{}.url", sha256));
+    let url_file = tool_url_file(&base_cache, "cached_tool", "sha256", sha256);
     fs::write(&url_file, "http://previously.downloaded/tool\n").unwrap();
 
     // With mismatched URL in <sha256>.url, fetch_tool must not use cache and must attempt download
-    let result = fetch_tool("cached_tool", "http://invalid.invalid/never_called", "sha256", sha256, None, &base_cache);
+    let result = fetch_tool("cached_tool", "cached_tool", "http://invalid.invalid/never_called", "sha256", sha256, None, &base_cache);
 
     assert!(result.is_err());
     assert!(result.err().unwrap().to_string().contains("Failed to download tool"));
@@ -431,7 +439,7 @@ fn test_fetch_tool_url_updated_hash_mismatch_facilitates_update() {
     let old_sha256 = format!("{:x}", Sha256::digest(b"version 1 binary"));
     let old_url = format!("file://{}", old_src.to_str().unwrap());
 
-    let res_v1 = fetch_tool("my_tool", &old_url, "sha256", &old_sha256, None, &base_cache);
+    let res_v1 = fetch_tool("my_tool", "my_tool", &old_url, "sha256", &old_sha256, None, &base_cache);
     assert!(res_v1.is_ok());
 
     // 2. User updates URL to v2 but leaves sha256 as old_sha256
@@ -440,7 +448,7 @@ fn test_fetch_tool_url_updated_hash_mismatch_facilitates_update() {
     let new_sha256 = format!("{:x}", Sha256::digest(b"version 2 binary with different content"));
     let new_url = format!("file://{}", new_src.to_str().unwrap());
 
-    let res_v2 = fetch_tool("my_tool", &new_url, "sha256", &old_sha256, None, &base_cache);
+    let res_v2 = fetch_tool("my_tool", "my_tool", &new_url, "sha256", &old_sha256, None, &base_cache);
     assert!(res_v2.is_err());
     let err_msg = res_v2.err().unwrap().to_string();
     assert!(err_msg.contains("SHA256 verification failed for my_tool."));
@@ -467,16 +475,16 @@ fn test_fetch_tool_multiple_urls_for_same_hash() {
     let url2 = format!("file://{}", src2.to_str().unwrap());
 
     // Fetch from url1
-    let res1 = fetch_tool("multi_tool", &url1, "sha256", &sha256, None, &base_cache);
+    let res1 = fetch_tool("multi_tool", "multi_tool", &url1, "sha256", &sha256, None, &base_cache);
     assert!(res1.is_ok());
 
-    let url_file = fake_home.join(".cache/scrim/tools").join(format!("sha256:{}.url", sha256));
+    let url_file = tool_url_file(&base_cache, "multi_tool", "sha256", &sha256);
     assert!(url_file.exists());
     let file_content = fs::read_to_string(&url_file).unwrap();
     assert!(file_content.contains(&url1));
 
     // Fetch from url2 (mirror)
-    let res2 = fetch_tool("multi_tool", &url2, "sha256", &sha256, None, &base_cache);
+    let res2 = fetch_tool("multi_tool", "multi_tool", &url2, "sha256", &sha256, None, &base_cache);
     assert!(res2.is_ok());
 
     let updated_content = fs::read_to_string(&url_file).unwrap();
@@ -487,6 +495,85 @@ fn test_fetch_tool_multiple_urls_for_same_hash() {
     fs::remove_file(&src1).unwrap();
     fs::remove_file(&src2).unwrap();
 
-    assert!(fetch_tool("multi_tool", &url1, "sha256", &sha256, None, &base_cache).is_ok());
-    assert!(fetch_tool("multi_tool", &url2, "sha256", &sha256, None, &base_cache).is_ok());
+    assert!(fetch_tool("multi_tool", "multi_tool", &url1, "sha256", &sha256, None, &base_cache).is_ok());
+    assert!(fetch_tool("multi_tool", "multi_tool", &url2, "sha256", &sha256, None, &base_cache).is_ok());
+}
+
+#[test]
+fn test_fetch_tool_template_shares_cache_dir_without_redownload() {
+    let temp = tempdir().unwrap();
+    let temp_path = temp.path();
+
+    let mock_src_dir = temp_path.join("go_archive_src");
+    fs::create_dir_all(mock_src_dir.join("go/bin")).unwrap();
+    fs::write(mock_src_dir.join("go/bin/go"), "go binary").unwrap();
+    fs::write(mock_src_dir.join("go/bin/gofmt"), "gofmt binary").unwrap();
+
+    let tar_gz_path = temp_path.join("go.tar.gz");
+    let tar_gz = fs::File::create(&tar_gz_path).unwrap();
+    let enc = flate2::write::GzEncoder::new(tar_gz, flate2::Compression::default());
+    let mut builder = tar::Builder::new(enc);
+    builder.append_dir_all(".", &mock_src_dir).unwrap();
+    builder.into_inner().unwrap().finish().unwrap();
+
+    let mut file = fs::File::open(&tar_gz_path).unwrap();
+    let mut hasher = Sha256::new();
+    std::io::copy(&mut file, &mut hasher).unwrap();
+    let sha256 = format!("{:x}", hasher.finalize());
+
+    let fake_home = temp_path.join("fake_home");
+    let base_cache = fake_home.join(".cache/scrim");
+    let file_url = format!("file://{}", tar_gz_path.to_str().unwrap());
+
+    let go_bin = fetch_tool("go", "go", &file_url, "sha256", &sha256, Some("go/bin/go"), &base_cache).unwrap();
+    assert_eq!(go_bin, tool_cache_dir(&base_cache, "go", "sha256", &sha256).join("go/bin/go"));
+
+    // Remove the source archive so gofmt must hit the cached go directory without downloading.
+    fs::remove_file(&tar_gz_path).unwrap();
+
+    let gofmt_bin = fetch_tool("gofmt", "go", &file_url, "sha256", &sha256, Some("go/bin/gofmt"), &base_cache).unwrap();
+    assert_eq!(gofmt_bin, tool_cache_dir(&base_cache, "go", "sha256", &sha256).join("go/bin/gofmt"));
+    assert!(gofmt_bin.exists());
+    assert!(!base_cache.join("tools/gofmt").exists());
+}
+
+#[test]
+fn test_fetch_tool_distinct_tools_same_payload_use_separate_dirs() {
+    let temp = tempdir().unwrap();
+    let temp_path = temp.path();
+
+    let mock_src = temp_path.join("shared_payload");
+    fs::write(&mock_src, "#!/bin/sh\necho ok\n").unwrap();
+    let sha256 = format!("{:x}", Sha256::digest(fs::read(&mock_src).unwrap()));
+    let file_url = format!("file://{}", mock_src.to_str().unwrap());
+
+    let base_cache = temp_path.join("fake_home/.cache/scrim");
+
+    let path_a = fetch_tool("tool_a", "tool_a", &file_url, "sha256", &sha256, None, &base_cache).unwrap();
+    let path_b = fetch_tool("tool_b", "tool_b", &file_url, "sha256", &sha256, None, &base_cache).unwrap();
+
+    assert_eq!(path_a, tool_cache_dir(&base_cache, "tool_a", "sha256", &sha256).join("tool_a"));
+    assert_eq!(path_b, tool_cache_dir(&base_cache, "tool_b", "sha256", &sha256).join("tool_b"));
+    assert!(path_a.exists());
+    assert!(path_b.exists());
+    assert!(tool_url_file(&base_cache, "tool_a", "sha256", &sha256).exists());
+    assert!(tool_url_file(&base_cache, "tool_b", "sha256", &sha256).exists());
+}
+
+#[test]
+fn test_fetch_tool_invalid_cache_tool_name_rejected() {
+    let temp = tempdir().unwrap();
+    let base_cache = temp.path().join("fake_home/.cache/scrim");
+
+    for bad_name in ["", ".", "..", "a/b", "foo/", "/abs", "a\\b", "foo\0bar"] {
+        let res = fetch_tool("mytool", bad_name, "https://example.com/bin", "sha256", "abc", None, &base_cache);
+        assert!(res.is_err(), "Expected error for invalid cache_tool_name {:?}", bad_name);
+
+        // Even with a valid template cache_tool_name, an invalid tool_name must not escape cache_dir
+        let res_tool = fetch_tool(bad_name, "go", "https://example.com/bin", "sha256", "abc", None, &base_cache);
+        assert!(res_tool.is_err(), "Expected error for invalid tool_name {:?}", bad_name);
+
+        let res_which = cached_binary_path(bad_name, "go", "https://example.com/bin", "sha256", "abc", None, &base_cache);
+        assert!(res_which.is_err(), "Expected cached_binary_path error for invalid tool_name {:?}", bad_name);
+    }
 }

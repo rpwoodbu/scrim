@@ -266,7 +266,7 @@ fn bench_e2e_shim(c: &mut Criterion) {
         setup_realistic_user_config(&xdg_config);
 
         // Pre-populate cached binary + .url file for all supported platforms
-        let tools_cache = xdg_cache.join("scrim/tools");
+        let tools_cache = xdg_cache.join("scrim/tools/true_base");
         for &(digest, url) in &TRUE_PLATFORMS {
             let cache_key = format!("sha256:{}", digest);
             let cached_bin_dir = tools_cache.join(&cache_key).join("bin");

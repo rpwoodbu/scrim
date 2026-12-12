@@ -446,6 +446,7 @@ fn resolve_target_binary_path(
     if fetch_if_missing {
         match fetch_tool(
             program_name,
+            &fetch_res.cache_tool_name,
             &fetch_res.url,
             fetch_res.digest.algorithm.name(),
             &fetch_res.digest.value,
@@ -461,6 +462,7 @@ fn resolve_target_binary_path(
     } else {
         match cached_binary_path(
             program_name,
+            &fetch_res.cache_tool_name,
             &fetch_res.url,
             fetch_res.digest.algorithm.name(),
             &fetch_res.digest.value,

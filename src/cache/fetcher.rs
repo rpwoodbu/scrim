@@ -36,38 +36,37 @@ fn record_cached_url(url_file: &Path, url: &str) -> io::Result<()> {
     Ok(())
 }
 
-// Public so the standalone `fetcher_test` crate can test cache layout directly;
-// package visibility in BUILD.bazel still restricts external callers.
-pub fn tool_cache_dir(base_cache_dir: &Path, digest_algorithm: &str, digest_value: &str) -> PathBuf {
-    base_cache_dir
-        .join("tools")
-        .join(format!("{}:{}", digest_algorithm, digest_value))
-}
+pub use layout::{tool_cache_dir, tool_url_file};
 
 pub fn cached_binary_path(
     tool_name: &str,
+    cache_tool_name: &str,
     url: &str,
     digest_algorithm: &str,
     digest_value: &str,
     archive_path: Option<&str>,
     base_cache_dir: &Path,
 ) -> Result<PathBuf, Box<dyn std::error::Error>> {
-    let cache_dir = tool_cache_dir(base_cache_dir, digest_algorithm, digest_value);
+    layout::validate_cache_tool_name(tool_name)?;
+    layout::validate_cache_tool_name(cache_tool_name)?;
+    let cache_dir = tool_cache_dir(base_cache_dir, cache_tool_name, digest_algorithm, digest_value);
     Ok(cache_dir.join(resolve_relative_bin_path(tool_name, url, archive_path)?))
 }
 
 pub fn fetch_tool(
     tool_name: &str,
+    cache_tool_name: &str,
     url: &str,
     digest_algorithm: &str,
     digest_value: &str,
     archive_path: Option<&str>,
     base_cache_dir: &Path,
 ) -> Result<PathBuf, Box<dyn std::error::Error>> {
-    let tools_dir = base_cache_dir.join("tools");
-    let cache_key = format!("{}:{}", digest_algorithm, digest_value);
-    let cache_dir = tools_dir.join(&cache_key);
-    let url_file = tools_dir.join(format!("{}.url", cache_key));
+    layout::validate_cache_tool_name(tool_name)?;
+    layout::validate_cache_tool_name(cache_tool_name)?;
+    let tool_dir = layout::tool_cache_root(base_cache_dir, cache_tool_name);
+    let cache_dir = tool_cache_dir(base_cache_dir, cache_tool_name, digest_algorithm, digest_value);
+    let url_file = tool_url_file(base_cache_dir, cache_tool_name, digest_algorithm, digest_value);
 
     let rel_bin_path = resolve_relative_bin_path(tool_name, url, archive_path)?;
     let target_path = cache_dir.join(&rel_bin_path);
@@ -78,10 +77,10 @@ pub fn fetch_tool(
 
     let archive_format = ArchiveFormat::from_url(url);
 
-    fs::create_dir_all(&tools_dir)?;
+    fs::create_dir_all(&tool_dir)?;
 
-    // Download to a temporary file in the tools directory
-    let mut temp_file = tempfile::NamedTempFile::new_in(&tools_dir)?;
+    // Download to a temporary file in the tool's cache directory
+    let mut temp_file = tempfile::NamedTempFile::new_in(&tool_dir)?;
     let mut hw = HashingWriter::new(&mut temp_file, digest_algorithm)?;
 
     if let Some(local_path) = url.strip_prefix("file://") {
@@ -120,12 +119,12 @@ pub fn fetch_tool(
         logger::scrim_progress!("Unpacking {} archive...", tool_name);
 
         // Extract to a TempDir first to ensure atomicity
-        let unpack_dir = tempfile::TempDir::new_in(&tools_dir)?;
+        let unpack_dir = tempfile::TempDir::new_in(&tool_dir)?;
         let archive_file = temp_file.reopen()?;
         extract_and_prepare_archive(
             format,
             archive_file,
-            &tools_dir,
+            &tool_dir,
             unpack_dir.path(),
             &rel_bin_path,
         )?;

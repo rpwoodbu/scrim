@@ -34,6 +34,7 @@ fn test_resolve_fetch_sha256() {
 
     let resolved = resolve_tool("go", &config);
     assert_eq!(resolved, Ok(Some(Resolution::Fetch(FetchResolution { 
+        cache_tool_name: "go".to_string(),
         url: "https://go.dev/dl/go.tar.gz".to_string(),
         digest: Digest { algorithm: DigestAlgorithm::Sha256, value: "abc12345".to_string() },
         archive_path: None,
@@ -52,6 +53,7 @@ fn test_resolve_fetch_sha512() {
 
     let resolved = resolve_tool("go", &config);
     assert_eq!(resolved, Ok(Some(Resolution::Fetch(FetchResolution { 
+        cache_tool_name: "go".to_string(),
         url: "https://go.dev/dl/go.tar.gz".to_string(),
         digest: Digest { algorithm: DigestAlgorithm::Sha512, value: "def67890".to_string() },
         archive_path: None,
@@ -76,6 +78,7 @@ fn test_resolve_template() {
 
     let resolved = resolve_tool("gofmt", &config);
     assert_eq!(resolved, Ok(Some(Resolution::Fetch(FetchResolution { 
+        cache_tool_name: "go".to_string(),
         url: "https://go.dev/dl/go.tar.gz".to_string(),
         digest: Digest { algorithm: DigestAlgorithm::Sha256, value: "abc12345".to_string() },
         archive_path: Some("go/bin/gofmt".to_string()),
@@ -242,6 +245,7 @@ fn test_resolve_system_path_with_fetch_fallback() {
         Ok(Some(Resolution::SystemPath {
             path: PathBuf::from("/bin/custom_tool"),
             fallback: Some(FetchResolution {
+                cache_tool_name: "tool_with_fallback".to_string(),
                 url: "http://example.com/tool.tar.gz".to_string(),
                 digest: Digest {
                     algorithm: DigestAlgorithm::Sha256,
@@ -258,6 +262,7 @@ fn test_resolve_system_path_with_fetch_fallback() {
         Ok(Some(Resolution::SystemPath {
             path: PathBuf::from("/bin/subtool"),
             fallback: Some(FetchResolution {
+                cache_tool_name: "tool_template_base".to_string(),
                 url: "http://example.com/base.tar.gz".to_string(),
                 digest: Digest {
                     algorithm: DigestAlgorithm::Sha256,
@@ -325,6 +330,7 @@ tools:
     assert_eq!(
         resolve_tool_for_platform("gofmt", &config, &linux_x86_64),
         Ok(Some(Resolution::Fetch(FetchResolution {
+            cache_tool_name: "go".to_string(),
             url: "https://go.dev/dl/go.linux.tar.gz".to_string(),
             digest: Digest {
                 algorithm: DigestAlgorithm::Sha256,
@@ -336,6 +342,7 @@ tools:
     assert_eq!(
         resolve_tool_for_platform("gofmt", &config, &macos_aarch64),
         Ok(Some(Resolution::Fetch(FetchResolution {
+            cache_tool_name: "go".to_string(),
             url: "https://go.dev/dl/go.darwin.tar.gz".to_string(),
             digest: Digest {
                 algorithm: DigestAlgorithm::Sha256,

@@ -26,6 +26,7 @@ pub struct Digest {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FetchResolution {
+    pub cache_tool_name: String,
     pub url: String,
     pub digest: Digest,
     pub archive_path: Option<String>,
@@ -327,7 +328,13 @@ fn resolve_single_tool(
         };
 
         if let (Some(url), Some(digest)) = (resolved_url, resolved_digest) {
+            let cache_tool_name = tool_config
+                .template
+                .as_deref()
+                .unwrap_or(program_name)
+                .to_string();
             let fetch = FetchResolution {
+                cache_tool_name,
                 url,
                 digest,
                 archive_path: resolved_archive_path,

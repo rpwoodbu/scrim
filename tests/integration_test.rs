@@ -97,7 +97,7 @@ tools:
 
     // 5. Verify the tool was cached
     let expected_cache_path = cache_home
-        .join(".cache/scrim/tools")
+        .join(".cache/scrim/tools/demotool")
         .join(format!("sha256:{}", sha256))
         .join("demotool");
     assert!(expected_cache_path.exists(), "Cache path not populated!");
@@ -369,7 +369,7 @@ tools:
 
     // 6. Verify cache population
     let expected_cache_path = cache_home
-        .join(".cache/scrim/tools")
+        .join(".cache/scrim/tools/demotool")
         .join(format!("sha256:{}", sha256))
         .join("demotool");
     assert!(expected_cache_path.exists(), "HTTP cached path not populated!");
@@ -475,7 +475,7 @@ tools:
 
     // 6. Verify cache population
     let expected_cache_path = cache_home
-        .join(".cache/scrim/tools")
+        .join(".cache/scrim/tools/demotool_ipv6")
         .join(format!("sha256:{}", sha256))
         .join("demotool_ipv6");
     assert!(expected_cache_path.exists(), "HTTP cached path not populated!");
@@ -1447,7 +1447,7 @@ tools:
     assert!(stdout_fetch.contains("Fetched via run: args=downloaded_arg"));
 
     let expected_cached_binary = cache_home
-        .join(".cache/scrim/tools")
+        .join(".cache/scrim/tools/fetched_tool")
         .join(format!("sha256:{}", fetch_sha256))
         .join("fetched_tool");
     assert!(expected_cached_binary.exists());
@@ -1499,7 +1499,7 @@ tools:
     let stdout_v1 = String::from_utf8(output_v1.stdout).unwrap();
     assert!(stdout_v1.contains("Tool Version 1: args=hello"));
 
-    let cache_tools = cache_home.join(".cache/scrim/tools");
+    let cache_tools = cache_home.join(".cache/scrim/tools/mytool");
     let v1_cache_bin = cache_tools.join(format!("sha256:{}", v1_sha256)).join("mytool");
     let v1_url_file = cache_tools.join(format!("sha256:{}.url", v1_sha256));
     assert!(v1_cache_bin.exists());
@@ -1734,8 +1734,8 @@ fn test_e2e_xdg_base_directory_config_and_cache() {
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(stdout.contains("Tool Ran: args=arg_test"));
 
-    // Tool should be cached under custom_xdg_cache/scrim/tools/<sha256>/mytool
-    let cached_bin = custom_xdg_cache.join("scrim/tools").join(format!("sha256:{}", sha256)).join("mytool");
+    // Tool should be cached under custom_xdg_cache/scrim/tools/mytool/<sha256>/mytool
+    let cached_bin = custom_xdg_cache.join("scrim/tools/mytool").join(format!("sha256:{}", sha256)).join("mytool");
     assert!(cached_bin.exists(), "Binary was not cached under XDG_CACHE_HOME/scrim!");
 
     // Neither fake_home/.cache nor fake_home/.config should exist
@@ -1784,7 +1784,7 @@ fn test_e2e_xdg_cache_home_fallback() {
         .expect("Failed to execute shim with XDG_CACHE_HOME");
 
     assert!(output1.status.success());
-    assert!(xdg_cache.join("scrim/tools").join(format!("sha256:{}", sha256)).join("mytool").exists());
+    assert!(xdg_cache.join("scrim/tools/mytool").join(format!("sha256:{}", sha256)).join("mytool").exists());
     assert!(!fake_home.join(".cache").exists());
 
     // Case 2: XDG_CACHE_HOME relative -> ignored per spec, falls back to HOME/.cache/scrim
@@ -1797,7 +1797,7 @@ fn test_e2e_xdg_cache_home_fallback() {
         .expect("Failed to execute shim with relative XDG_CACHE_HOME");
 
     assert!(output2.status.success());
-    assert!(fake_home.join(".cache/scrim/tools").join(format!("sha256:{}", sha256)).join("mytool").exists());
+    assert!(fake_home.join(".cache/scrim/tools/mytool").join(format!("sha256:{}", sha256)).join("mytool").exists());
 }
 
 #[test]
@@ -1851,15 +1851,15 @@ tools:
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(stdout.contains("Sha512 Tool Executed: args=hello sha512"));
 
-    // Check cache directory has sha512:<hash>
+    // Check cache directory has sha512:<hash> under tools/demotool512
     let expected_cached_binary = fake_home
-        .join(".cache/scrim/tools")
+        .join(".cache/scrim/tools/demotool512")
         .join(format!("sha512:{}", sha512))
         .join("demotool512");
     assert!(expected_cached_binary.exists(), "Cache path with sha512: not populated!");
 
     let url_file = fake_home
-        .join(".cache/scrim/tools")
+        .join(".cache/scrim/tools/demotool512")
         .join(format!("sha512:{}.url", sha512));
     assert!(url_file.exists(), "URL file with sha512: not populated!");
 }
@@ -1992,6 +1992,17 @@ tools:
         !stderr_sub.contains("Unpacking"),
         "Should have hit the already unpacked cache directory! Stderr: {}",
         stderr_sub
+    );
+    assert!(
+        cache_home
+            .join(".cache/scrim/tools/demotool")
+            .join(format!("sha256:{}", sha256))
+            .exists(),
+        "Expected template base directory tools/demotool to exist"
+    );
+    assert!(
+        !cache_home.join(".cache/scrim/tools/subtool").exists(),
+        "Templated tool should share template's cache dir instead of creating tools/subtool"
     );
 }
 
@@ -2261,9 +2272,14 @@ tools:
   templated_tool:
     template: template_base
     archive_path: "bin/sub_tool"
+  sys_template_fallback_missing:
+    system_path: "{}"
+    template: template_base
+    archive_path: "bin/sub_tool"
 "#,
         existing_system_tool.to_str().unwrap(),
         existing_system_tool.to_str().unwrap(),
+        nonexistent_system_tool.to_str().unwrap(),
         nonexistent_system_tool.to_str().unwrap(),
     );
     fs::write(&scrim_yaml, config_content).unwrap();
@@ -2299,6 +2315,7 @@ tools:
         .unwrap();
     assert!(out.status.success());
     let expected_path = expected_cache_dir
+        .join("sys_with_fallback_missing")
         .join("sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
         .join("bin/tool");
     assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), expected_path.to_str().unwrap());
@@ -2314,6 +2331,7 @@ tools:
         .unwrap();
     assert!(out.status.success());
     let expected_path = expected_cache_dir
+        .join("fetch_tar_gz")
         .join("sha256:abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789")
         .join("bin/archive_bin");
     assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), expected_path.to_str().unwrap());
@@ -2327,6 +2345,7 @@ tools:
         .unwrap();
     assert!(out.status.success());
     let expected_path = expected_cache_dir
+        .join("fetch_default_archive")
         .join("sha256:1111111111111111111111111111111111111111111111111111111111111111")
         .join("fetch_default_archive");
     assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), expected_path.to_str().unwrap());
@@ -2340,6 +2359,7 @@ tools:
         .unwrap();
     assert!(out.status.success());
     let expected_path = expected_cache_dir
+        .join("fetch_appimage")
         .join("sha256:2222222222222222222222222222222222222222222222222222222222222222")
         .join("AppRun");
     assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), expected_path.to_str().unwrap());
@@ -2353,6 +2373,7 @@ tools:
         .unwrap();
     assert!(out.status.success());
     let expected_path = expected_cache_dir
+        .join("fetch_binary")
         .join("sha256:3333333333333333333333333333333333333333333333333333333333333333")
         .join("fetch_binary");
     assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), expected_path.to_str().unwrap());
@@ -2366,8 +2387,19 @@ tools:
         .unwrap();
     assert!(out.status.success());
     let expected_path = expected_cache_dir
+        .join("template_base")
         .join("sha256:4444444444444444444444444444444444444444444444444444444444444444")
         .join("bin/sub_tool");
+    assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), expected_path.to_str().unwrap());
+
+    // 8b. hybrid system_path (missing) + template -> falls back to template_base cache directory
+    let out = Command::new(&scrim_bin)
+        .args(["which", "sys_template_fallback_missing"])
+        .current_dir(temp_path)
+        .env("HOME", &fake_home)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
     assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), expected_path.to_str().unwrap());
 
     // 9. Missing tool argument
@@ -4123,4 +4155,125 @@ tools:
     );
 
     let _ = server_handle.join();
+}
+
+#[test]
+fn test_e2e_per_tool_cache_partitioning() {
+    let scrim_bin = find_scrim_bin();
+    let temp = tempdir().unwrap();
+    let temp_path = temp.path();
+
+    // 1. Create a tar.gz bundle with two tools and a standalone binary shared by two separate tools
+    let src_dir = temp_path.join("bundle_src");
+    fs::create_dir_all(src_dir.join("bin")).unwrap();
+    write_executable(&src_dir.join("bin/main_tool"), "#!/bin/sh\necho \"main_tool:$*\"\n");
+    write_executable(&src_dir.join("bin/sub_tool"), "#!/bin/sh\necho \"sub_tool:$*\"\n");
+    let bundle_tar = temp_path.join("bundle.tar.gz");
+    let tar_status = Command::new("tar")
+        .arg("-czf")
+        .arg(&bundle_tar)
+        .arg("-C")
+        .arg(&src_dir)
+        .arg("bin")
+        .status()
+        .expect("Failed to create bundle tar.gz");
+    assert!(tar_status.success());
+    let bundle_sha256 = compute_sha256(&bundle_tar);
+
+    let standalone_src = temp_path.join("standalone_src");
+    write_executable(&standalone_src, "#!/bin/sh\necho \"standalone:$0:$*\"\n");
+    let standalone_sha256 = compute_sha256(&standalone_src);
+
+    let scrim_yaml = temp_path.join("scrim.yaml");
+    let config_content = format!(
+        r#"
+telemetry: false
+default_platform: linux-x86_64
+
+tools:
+  main_tool:
+    url: "file://{}"
+    sha256: "{}"
+    archive_path: "bin/main_tool"
+  sub_tool:
+    template: main_tool
+    archive_path: "bin/sub_tool"
+  hybrid_sub:
+    system_path: "{}"
+    template: main_tool
+    archive_path: "bin/sub_tool"
+  alpha:
+    url: "file://{}"
+    sha256: "{}"
+  beta:
+    url: "file://{}"
+    sha256: "{}"
+"#,
+        bundle_tar.to_str().unwrap(),
+        bundle_sha256,
+        temp_path.join("nonexistent_hybrid_sub").to_str().unwrap(),
+        standalone_src.to_str().unwrap(),
+        standalone_sha256,
+        standalone_src.to_str().unwrap(),
+        standalone_sha256,
+    );
+    fs::write(&scrim_yaml, config_content).unwrap();
+
+    let cache_home = temp_path.join("fake_home");
+    fs::create_dir_all(&cache_home).unwrap();
+
+    // Run templated sub_tool first, then remove bundle.tar.gz and verify main_tool shares tools/main_tool/
+    let out_sub = Command::new(&scrim_bin)
+        .args(["run", "sub_tool", "one"])
+        .current_dir(temp_path)
+        .env("HOME", &cache_home)
+        .output()
+        .unwrap();
+    assert!(out_sub.status.success());
+    assert!(String::from_utf8_lossy(&out_sub.stdout).contains("sub_tool:one"));
+
+    fs::remove_file(&bundle_tar).unwrap();
+
+    let out_main = Command::new(&scrim_bin)
+        .args(["run", "main_tool", "two"])
+        .current_dir(temp_path)
+        .env("HOME", &cache_home)
+        .output()
+        .unwrap();
+    assert!(out_main.status.success());
+    assert!(String::from_utf8_lossy(&out_main.stdout).contains("main_tool:two"));
+
+    let out_hybrid_sub = Command::new(&scrim_bin)
+        .args(["run", "hybrid_sub", "three"])
+        .current_dir(temp_path)
+        .env("HOME", &cache_home)
+        .output()
+        .unwrap();
+    assert!(out_hybrid_sub.status.success());
+    assert!(String::from_utf8_lossy(&out_hybrid_sub.stdout).contains("sub_tool:three"));
+
+    let tools_root = cache_home.join(".cache/scrim/tools");
+    assert!(tools_root.join("main_tool").join(format!("sha256:{}", bundle_sha256)).exists());
+    assert!(!tools_root.join("sub_tool").exists());
+    assert!(!tools_root.join("hybrid_sub").exists());
+
+    // Run two distinct non-templated tools with identical payload -> separate subdirectories
+    let out_alpha = Command::new(&scrim_bin)
+        .args(["run", "alpha", "a1"])
+        .current_dir(temp_path)
+        .env("HOME", &cache_home)
+        .output()
+        .unwrap();
+    assert!(out_alpha.status.success());
+
+    let out_beta = Command::new(&scrim_bin)
+        .args(["run", "beta", "b1"])
+        .current_dir(temp_path)
+        .env("HOME", &cache_home)
+        .output()
+        .unwrap();
+    assert!(out_beta.status.success());
+
+    assert!(tools_root.join("alpha").join(format!("sha256:{}", standalone_sha256)).join("alpha").exists());
+    assert!(tools_root.join("beta").join(format!("sha256:{}", standalone_sha256)).join("beta").exists());
 }
