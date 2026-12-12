@@ -439,7 +439,7 @@ CI and releases are automated via GitHub Actions.
 
 ### Directory Layout
 The project enforces the following prescriptive layout:
-- `/src/`: Contains the executable binary target package (`/src/bin/`) and modular library subpackages corresponding to distinct architectural concerns (e.g., CLI parsing, configuration, fetching, linking, logging, path lookup, resolution, telemetry, versioning).
+- `/src/`: Contains the executable binary target package (`/src/bin/`) and modular library subpackages corresponding to distinct architectural concerns (e.g., CLI parsing, configuration, caching/fetching, linking, logging, path lookup, resolution, telemetry, versioning).
 - `/tests/`: Contains standard unit and integration tests as well as validation tests for benchmarks thresholds.
     - Benchmark threshold tests must be marked as `manual` and `exclusive` as they are not correctness tests and require dedicated machine resources to minimize timing noise and flakiness.
 - `/benches/`: Contains the statistical microbenchmark harness code.

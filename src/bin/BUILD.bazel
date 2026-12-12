@@ -16,7 +16,7 @@ rust_binary(
     deps = [
         "//src/cli",
         "//src/config",
-        "//src/fetcher",
+        "//src/cache:fetcher",
         "//src/linker",
         "//src/logger",
         "//src/lookup",

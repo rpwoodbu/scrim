@@ -35,7 +35,7 @@ rust_library(
     edition = "2021",
     visibility = [
         "//benches:__pkg__",
-        "//src/fetcher:__pkg__",
+        "//src/cache:__pkg__",
     ],
     deps = [
         "@crates//:backhand",
