@@ -33,7 +33,9 @@ When invoked directly as `scrim` (i.e., `argv[0]` is `scrim`), Scrim provides a 
 - `help`: Displays usage information and available commands.
 - `version`: Displays the version of Scrim. If built with workspace status stamping (e.g., release builds), it outputs the release commit hash alongside the semantic version in the format `scrim <version> (<commit_hash>)`. In unstamped builds, it outputs `scrim <version> (dev)`.
 - `config`: Reports the resultant aggregated configuration after resolving all configuration layers, or reports a specific tool's configuration if an optional tool name argument is provided. Unspecified fields and empty collections are omitted from the output to reduce noise.
+- `fetch` *(not yet implemented)*: Pre-fetches one or more tools (or all configured tools) into the tool cache without executing them.
 - `links`: Updates links in a specified target directory for all defined tools to point to the `scrim` binary.
+- `prune` *(not yet implemented)*: Removes entries from the tool cache matching explicit selection criteria.
 - `run`: Runs a defined tool directly without requiring a link.
 - `which`: Locates and prints the absolute path of the binary that would be executed for a tool without running it.
 
@@ -57,6 +59,39 @@ The `scrim config` command reports the effective configuration for a target plat
      - Otherwise, serializes and prints that tool's effective configuration for the target platform in YAML format (omitting unspecified fields) and exits with status `0`.
 - **Error Handling**:
   - Exits with non-zero status and an attributed error message if `<TOOL>` is not found, not configured for the target platform, or contains semantic errors (unless `--allow-fallback` is specified and a fallback resolves); if any tool contains semantic errors when `<TOOL>` is omitted (unless `--allow-fallback` is specified); if an invalid platform is specified; or if invalid flags or additional arguments are provided.
+
+#### Fetch Command (`scrim fetch [OPTIONS] <TOOL>...`, `scrim fetch [OPTIONS] --all`)
+
+> [!NOTE]
+> **Status: Not yet implemented.**
+
+The `scrim fetch` command pre-fetches one or more configured tools (or all tools configured for the target platform) into the tool cache without executing them.
+
+- **Options**:
+  - `-a, --all`: Fetches all tools configured for the target platform. Mutually exclusive with `<TOOL>...`.
+  - `-p, --platform <PLATFORM>`: Target platform to evaluate. Defaults to the current host platform.
+  - `--allow-fallback`: Treats semantic configuration errors in higher-precedence layers as attributed warnings on `stderr`, ignores the defective tool definition from that layer, and falls back to lower-precedence configuration layers.
+- **Arguments**: `<TOOL>...` (one or more tool names to fetch; required unless `--all` is specified; mutually exclusive with `--all`).
+- **Behavior**:
+  1. Resolves aggregated configuration across system, user, and workspace layers and evaluates the target platform (defaulting to the host platform).
+  2. Determines the tools to process sequentially:
+     - Under `--all`: iterates through all defined tools, omitting tools not configured for the target platform. With `--allow-fallback`, semantically invalid higher-precedence tool definitions emit attributed warnings on `stderr` and fall back to lower-precedence layers (or are omitted if unconfigured in lower layers).
+     - With `<TOOL>...`: processes each specified tool. If a tool is not found in the aggregated configuration or is not configured for the target platform (after evaluating `--allow-fallback` if set), emits an attributed error, records failure, and continues to remaining tools.
+  3. For each tool (processed sequentially, one at a time):
+     - **Pure `system_path` tools** (no `url` or `template`): skipped without error. When explicitly named (`<TOOL>...`), logs `[Scrim] Skipping <tool> (uses system_path)`. Under `--all`, skipped silently.
+     - **Hybrid tools (`system_path` + fetch fallback)**:
+       - When targeting the host platform (i.e., `--platform` is omitted or equals the host platform) and `system_path` exists on disk: skipped (matching runtime resolution; logs `[Scrim] Skipping <tool> (uses system_path)` when explicitly named, silent under `--all`).
+       - When targeting a non-host platform (skipping local `system_path` existence checks) or when `system_path` does not exist on disk: proceeds to fetch the fallback.
+     - **Fetchable tools**:
+       - If already cached (`target_path` exists and `.url` contains the configured URL): refreshes the `.url` file's `mtime` (LRU timestamp) to the current time and stays quiet per-tool.
+       - If not cached: downloads, verifies the digest, extracts the archive (if applicable), persists into `<resolved_cache_dir>/tools/<cache_tool_name>/<digest_algorithm>:<digest_value>/`, records the URL in `.url`, and logs `[Scrim] Fetched <tool>` (alongside download/unpack progress messages).
+     - On any per-tool failure (semantic configuration error without `--allow-fallback`, missing tool/platform, network error, digest verification failure, archive extraction failure, or filesystem error): emits an attributed error on `stderr`, records failure, and continues fetching the remaining tools so all failures are reported in a single pass.
+  4. If no errors occurred and no tools were newly fetched (and at least one fetchable tool was already cached):
+     - For a single explicitly named `<TOOL>`, logs `[Scrim] <tool> is already cached`.
+     - Otherwise (multiple tools or `--all`), logs `[Scrim] All tools are already cached`.
+- **Exit Status**:
+  - Exits with status `0` if all requested tools succeeded (fetched, already cached, or skipped due to `system_path`).
+  - Exits with status `1` and an attributed error if invoked without `<TOOL>...` or `--all`, if both `<TOOL>...` and `--all` are passed, if an invalid platform or unknown flag is supplied, or if one or more tools failed to resolve or fetch.
 
 #### Links Command (`scrim links [OPTIONS] <DIR>`)
 
@@ -88,6 +123,45 @@ The `scrim links` command creates or updates links in the specified directory `<
   - On error (in either mode): exits with non-zero status (`1`) and an error message if `<DIR>` is omitted, if `<DIR>` does not exist or is not a directory, if the `scrim` executable path cannot be determined, if conflicting files or symlinks prevent link creation, or if filesystem operations fail.
 - **Fault Tolerance**:
   - Fails immediately with a non-zero exit status (`1`) and an attributed error message if any semantic configuration error exists across the aggregated configuration, making no filesystem changes.
+
+#### Prune Command (`scrim prune [OPTIONS] [TOOL...]`)
+
+> [!NOTE]
+> **Status: Not yet implemented.**
+
+The `scrim prune` command removes cached tool entries from `<resolved_cache_dir>/tools/` matching explicit selection criteria. It is strictly scoped to valid per-tool cache entries under `<resolved_cache_dir>/tools/`, leaves `<resolved_cache_dir>/config/` untouched, and does not attempt to clean up orphaned/temporary files or legacy pre-migration top-level entries. It is non-interactive (no confirmation prompts).
+
+- **Options**:
+  - `-n, --dry-run`: Performs a dry run without modifying the cache. Reports entries that would be removed and exits with a status code indicating whether any entries would be pruned. Exit code behavior is documented in the command's help message.
+  - `-u, --unreferenced`: Selects cached entries not referenced by any platform entry across the active aggregated configuration (including fetch fallbacks on hybrid `system_path` + `url` tools).
+  - `--older-than <DURATION>`: Selects cached entries whose `.url` file's `mtime` (last-used timestamp) is older than `<DURATION>`. Parsed using the `humantime` crate (`humantime::parse_duration`), accepting standard human-readable durations and compound combinations (e.g., `30d`, `2w`, `12h`, `30m`, `60s`, `1w 2d 12h`, `1w2d12h`). Zero or malformed durations are rejected with an actionable error.
+  - `-a, --all`: Selects all cached entries (including actively referenced entries). Mutually exclusive with `--unreferenced` and `--older-than`.
+- **Arguments**: Optional `[TOOL...]` (one or more tool names to restrict pruning to; if omitted, evaluates all tool subdirectories under `<resolved_cache_dir>/tools/`).
+- **Selector Composition Rules**:
+  - At least one selector flag (`--unreferenced`, `--older-than`, or `--all`) MUST be specified. Invoking `scrim prune` without a selector fails with exit status `1` and an attributed error directing the user to specify `--unreferenced`, `--older-than`, or `--all`.
+  - `--unreferenced` and `--older-than` compose with logical **AND** (e.g., `scrim prune --unreferenced --older-than 30d` prunes entries that are both unreferenced AND unused for more than 30 days; `scrim prune --unreferenced go` prunes unreferenced versions of `go`; `scrim prune --all go` prunes all cached versions of `go`, including active).
+  - `--all` conflicts with `--unreferenced` and `--older-than`.
+- **Behavior**:
+  1. Validates CLI options and parses `--older-than <DURATION>` if provided.
+  2. Configuration loading and validation:
+     - If `--unreferenced` is specified: loads the active aggregated configuration and validates all files and tools. Fails fast with exit status `1` and makes no filesystem changes if ANY configuration file had a syntactic parse/read error (warning) OR any tool has a semantic error (preventing a broken `scrim.yaml` from causing configured tools to appear unreferenced and be deleted). Collects all referenced `(<cache_tool_name>, <digest_algorithm>:<digest_value>)` pairs across ALL platforms declared in the active configuration, including fetch fallbacks on hybrid `system_path` + `url` tools and resolving `template` references to `<cache_tool_name>`.
+     - If `[TOOL...]` is specified (with or without `--unreferenced`): loads configuration (if not already loaded) and checks each named `<TOOL>`:
+       - If `<TOOL>` is defined in the active config with `template: <template_name>`, fails immediately with exit status `1` and an actionable error (e.g., `Tool '<tool>' uses template '<template_name>'; prune '<template_name>' instead`), making no filesystem changes.
+       - If `<TOOL>` is neither defined in the active config nor present as a subdirectory `<resolved_cache_dir>/tools/<tool>/`, fails immediately with exit status `1` and an attributed error, making no filesystem changes. (Tools removed from `scrim.yaml` that still exist in `<resolved_cache_dir>/tools/<tool>/` and configured tools with no cached entries yet are both accepted.)
+     - If neither `--unreferenced` nor `[TOOL...]` is specified (e.g., `scrim prune --all` or `scrim prune --older-than 30d`): configuration loading is skipped so cache pruning succeeds even if local configuration files are invalid.
+  3. In dry-run mode, logs `[Scrim] Pruning tool cache in dry-run mode`.
+  4. Scans `<resolved_cache_dir>/tools/` (either all tool subdirectories or only the named `[TOOL...]` subdirectories). If `<resolved_cache_dir>/tools/` does not exist, treats the cache as empty.
+  5. For each valid cache entry (`<digest_algorithm>:<digest_value>/` with its paired `<digest_algorithm>:<digest_value>.url` file) that satisfies the active selector filters (with `--older-than` comparing `now` against `.url` `mtime`, treating future timestamps as age `0`):
+     - In dry-run mode: logs `[Scrim] Would remove <tool>/<digest_algorithm>:<digest_value>`.
+     - In normal mode: removes the entry safely against concurrent invocations (deletes `<digest_algorithm>:<digest_value>.url` first, then atomically renames `<digest_algorithm>:<digest_value>/` to a temporary directory in the same parent before recursively removing it so concurrent `scrim` processes never observe a partially deleted tree) and logs `[Scrim] Removed <tool>/<digest_algorithm>:<digest_value>`.
+  6. In normal mode, if a `<resolved_cache_dir>/tools/<tool>/` subdirectory becomes empty after pruning its entries, removes the empty `<tool>/` directory.
+  7. If no entries matched (and no errors occurred), logs `[Scrim] Nothing to prune`.
+- **Exit Status**:
+  - In normal mode: exits with status `0` on success.
+  - In dry-run mode:
+    - Exits with status `0` if nothing would be pruned.
+    - Exits with status `2` if one or more entries would be pruned.
+  - On error (in either mode): exits with status `1` and an attributed error message.
 
 #### Run Command (`scrim run [OPTIONS] <TOOL> [args...]`)
 
@@ -260,10 +334,10 @@ When a command (e.g., `node`) is invoked, Scrim follows this resolution logic:
     - **Configuration Validation & Fault Tolerance**:
       - To enforce the actionable UX principles, Scrim explicitly rejects invalid configurations with clear, attributed error messages rather than silently ignoring properties.
       - **Syntactic Parse Tolerance**: If a configuration file encounters a YAML parse error or read failure (across system, user, and CWD search layers, as well as imported files), Scrim emits an attributed warning to standard error, discards that specific file entirely, and proceeds using lower-precedence configuration layers and remaining imports. This limits the blast radius of defective files in the workspace, allowing proxy shims to remain functional if definitions exist in lower-precedence files or PATH.
-      - **Lazy Validation**: Configuration parsing and layering strictly parse and merge configuration structures without eagerly validating all tool definitions. File-scoped desugaring (applying `default_platform`) is processed per-file during configuration loading, while semantic tool validation is evaluated lazily on demand when a specific tool is resolved or executed. For commands requiring full configuration inspection (`scrim links` and `scrim config`), all tools are validated during command execution.
+      - **Lazy Validation**: Configuration parsing and layering strictly parse and merge configuration structures without eagerly validating all tool definitions. File-scoped desugaring (applying `default_platform`) is processed per-file during configuration loading, while semantic tool validation is evaluated lazily on demand when a specific tool is resolved or executed. For commands requiring full configuration inspection (`scrim links`, `scrim config`, `scrim fetch --all` *(not yet implemented)*, and `scrim prune --unreferenced` *(not yet implemented)*), all tools are validated during command execution (and `scrim prune --unreferenced` additionally fails fast on syntactic parse warnings).
       - **Semantic Error Isolation**: Semantic configuration errors (such as missing mandatory digests, invalid platform identifiers, mutually exclusive fields, empty configurations, or mixing tool-level platform properties with a `platforms` map) are strictly isolated to the affected tool definition. A semantic defect in tool $A$ MUST NOT invalidate the configuration or prevent another tool $B$ from resolving or executing.
       - **Global Settings Fault Tolerance**: Semantic errors in global settings (such as an invalid top-level `default_platform` or malformed global options) emit an attributed warning to standard error, ignore the invalid setting, and fall back to the setting's default or lower-precedence layer.
-      - **Principle of Least Surprise for Broken Tools**: If a tool $A$ has a semantic error in a higher-precedence configuration layer, invoking tool $A$ (via proxy shim or `scrim run`) MUST fail fast with an actionable error describing the defect rather than silently falling back to a lower-precedence layer or PATH. Silently falling back would mask configuration mistakes and risk executing an unexpected or incompatible binary. To allow manual recovery or inspection when desired, `scrim run`, `scrim which`, and `scrim config` support the `--allow-fallback` flag to treat such semantic errors as attributed warnings on standard error and fall back to lower-precedence layers (or PATH for `run` and `which`).
+      - **Principle of Least Surprise for Broken Tools**: If a tool $A$ has a semantic error in a higher-precedence configuration layer, invoking tool $A$ (via proxy shim or `scrim run`) MUST fail fast with an actionable error describing the defect rather than silently falling back to a lower-precedence layer or PATH. Silently falling back would mask configuration mistakes and risk executing an unexpected or incompatible binary. To allow manual recovery or inspection when desired, `scrim run`, `scrim which`, `scrim config`, and `scrim fetch` *(not yet implemented)* support the `--allow-fallback` flag to treat such semantic errors as attributed warnings on standard error and fall back to lower-precedence layers (with `run` and `which` also falling back to PATH, while `config` and `fetch` fall back to lower-precedence config layers only).
       - Specifically, validation enforces:
         1. YAML parsing must be strict: unknown or misspelled fields must be rejected with an error rather than silently ignored. (Such errors cause the file to be discarded with a warning).
         2. `system_path` may be specified alongside fetch-related properties (`url` or `template`, along with `archive_path`). In this mode, `system_path` is preferred if the target executable exists on the system at execution time; if the file at `system_path` does not exist, Scrim falls back to fetching the tool. However, `system_path` cannot be combined with partial fetch definitions (all required fetch properties must still be validly specified).
@@ -284,7 +358,7 @@ When a command (e.g., `node`) is invoked, Scrim follows this resolution logic:
         - If `mtime`, `size`, and version match, Scrim deserializes the cached AST directly via `bincode`, bypassing YAML text tokenization and parsing entirely.
         - If the cache entry is missing, corrupted, or stale, Scrim parses the YAML file, applies file-scoped desugaring, and writes an updated cache entry.
       - **Atomic Updates & Concurrency**: Cache writes use atomic replacement: Scrim writes the binary payload to a unique temporary file in the cache directory and renames it to the target cache filename. This prevents concurrent proxy processes from observing partially written cache files.
-      - **Post-Fork Background Persistence**: On tool execution paths (proxy shims and `scrim run`), all work related to persisting cache updates—including binary serialization via `bincode`, temporary file creation, and atomic filesystem renames—is deferred to run post-`fork()` in the background child process. The parent process immediately calls `execve()` for the target tool without waiting for cache encoding or disk I/O. For commands without tool execution (e.g., `scrim config`, `scrim links`), cache writes occur synchronously.
+      - **Post-Fork Background Persistence**: On tool execution paths (proxy shims and `scrim run`), all work related to persisting cache updates—including binary serialization via `bincode`, temporary file creation, and atomic filesystem renames—is deferred to run post-`fork()` in the background child process. The parent process immediately calls `execve()` for the target tool without waiting for cache encoding or disk I/O. For commands without tool execution (e.g., `scrim config`, `scrim links`, `scrim fetch` *(not yet implemented)*, `scrim prune` *(not yet implemented)*), cache writes occur synchronously.
       - **Fault Tolerance**: Configuration caching is strictly an optimization. If cache reads or writes fail for any reason (e.g., read-only filesystem, permission denial, corrupted binary data), Scrim fails open: it silently falls back to standard YAML parsing and execution proceeds without interruption.
 
 3.  **Execution**:
@@ -295,9 +369,13 @@ When a command (e.g., `node`) is invoked, Scrim follows this resolution logic:
     - If only fetch configuration (or `template`) is specified (or when falling back from a missing `system_path`), the resolved version needs to be **Fetched**: check the tools cache directory (`<resolved_cache_dir>/tools/`). Following the [XDG Base Directory Specification][xdg-basedir], the base cache directory `<resolved_cache_dir>` is `<resolved_xdg_cache_home>/scrim`, where `<resolved_xdg_cache_home>` is resolved as:
         1. Environment variable: `XDG_CACHE_HOME`, if set, non-empty, and an absolute path.
         2. Default location: `~/.cache` (falling back to `./.cache` if `$HOME` is unset).
-      Two entries must exist in `<resolved_cache_dir>/tools/` for a cache hit: a subdirectory named `<digest_algorithm>:<digest_value>`, and a file named `<digest_algorithm>:<digest_value>.url` which must contain the specified URL. Caching by both `<digest_algorithm>:<digest_value>` and `url` ensures that updating the tool's `url` in `scrim.yaml` without changing the digest will not continue executing the old version.
-    - If missing or if the cached URL does not match the configured `url`, Scrim continues to download the tool from the specified `url`. During download, Scrim computes the actual digest in a streaming manner using the specified digest algorithm. If the computed digest does not match the configured digest, Scrim aborts execution and reports an actionable verification error displaying the algorithm, expected digest, and actual digest, facilitating easy configuration updates. If the digest matches, Scrim records the URL in `<resolved_cache_dir>/tools/<digest_algorithm>:<digest_value>.url` (supporting multiple verified source URLs, such as mirrors, on separate lines), extracts the archive (if applicable), and executes the tool. Fetching is implemented entirely using native Rust crates (`ureq`, `sha2`, `tar`, `flate2`, `zip`, `lzma-rs`, `backhand`) to eliminate external shell command dependencies (`curl`, digest utilities, `tar`, `unzip`, `xz`, `unsquashfs`, FUSE) and ensure Scrim is a truly self-contained binary.
-        - **Concurrency Safety & Cache Poisoning**: To prevent multiple Scrim processes from corrupting the cache or using a partially downloaded file, downloads are written to a temporary file (`tempfile::NamedTempFile`) and only atomically persisted to the final cache destination upon successful verification.
+      > [!NOTE]
+      > **Per-Tool Cache Layout (Not yet implemented):** The per-tool subdirectory layout described below (`<resolved_cache_dir>/tools/<cache_tool_name>/...`) is not yet implemented; the current implementation uses a flat `<resolved_cache_dir>/tools/<digest_algorithm>:<digest_value>` layout until the cache-layout migration commit lands.
+
+      Tool cache entries are partitioned by `<cache_tool_name>` under `<resolved_cache_dir>/tools/<cache_tool_name>/`, where `<cache_tool_name>` is the referenced template's name if the tool specifies `template: <name>`, or the tool's own name otherwise (so templated tools such as `gofmt` with `template: go` share `<resolved_cache_dir>/tools/go/` without duplicating downloads or storage). Two entries must exist in `<resolved_cache_dir>/tools/<cache_tool_name>/` for a cache hit: a subdirectory named `<digest_algorithm>:<digest_value>`, and a file named `<digest_algorithm>:<digest_value>.url` which must contain the specified URL. Caching by both `<digest_algorithm>:<digest_value>` and `url` ensures that updating the tool's `url` in `scrim.yaml` without changing the digest will not continue executing the old version.
+    - If missing or if the cached URL does not match the configured `url`, Scrim continues to download the tool from the specified `url`. During download, Scrim computes the actual digest in a streaming manner using the specified digest algorithm. If the computed digest does not match the configured digest, Scrim aborts execution and reports an actionable verification error displaying the algorithm, expected digest, and actual digest, facilitating easy configuration updates. If the digest matches, Scrim records the URL in `<resolved_cache_dir>/tools/<cache_tool_name>/<digest_algorithm>:<digest_value>.url` (supporting multiple verified source URLs, such as mirrors, on separate lines), extracts the archive (if applicable), and executes the tool. Fetching is implemented entirely using native Rust crates (`ureq`, `sha2`, `tar`, `flate2`, `zip`, `lzma-rs`, `backhand`) to eliminate external shell command dependencies (`curl`, digest utilities, `tar`, `unzip`, `xz`, `unsquashfs`, FUSE) and ensure Scrim is a truly self-contained binary.
+        - **Concurrency Safety & Cache Poisoning**: To prevent multiple Scrim processes from corrupting the cache or using a partially downloaded file, downloads are written to a temporary file (`tempfile::NamedTempFile`) inside `<resolved_cache_dir>/tools/<cache_tool_name>/` (with temporary unpack directories created in the same parent) and only atomically persisted to the final cache destination upon successful verification.
+        - **LRU Timestamp Tracking (`mtime` on `.url`)** *(Not yet implemented)*: The modification time (`mtime`) of `<digest_algorithm>:<digest_value>.url` serves as the cache entry's last-used (LRU) timestamp for `scrim prune --older-than`. It is initialized when `.url` is written on fetch, refreshed synchronously on `scrim fetch` cache hits, and refreshed post-fork in the background auxiliary child whenever a cached tool is executed (keeping LRU updates completely off the execution hot path).
         - **Streaming Hash Optimization**: To maximize performance during fetching, the cryptographic digest is computed in memory via a custom streaming writer concurrently with the download stream, completely eliminating the penalty of double-reading the payload from disk.
         - **System & Custom Root Certificate Support (TLS / Proxies)**: To support enterprise networks, corporate TLS inspection/intercepting proxies, and hermetic sandboxes, tool downloads over HTTPS respect host system trust stores and custom certificate authorities specified via standard environment variables (such as `SSL_CERT_FILE` or system CA bundles like `/etc/ssl/certs/ca-certificates.crt`). The HTTP fetching client (`ureq`) is configured with the `platform-verifier` feature and `RootCerts::PlatformVerifier` instead of relying solely on hardcoded Mozilla WebPKI roots, ensuring certificates issued by internal corporate CAs or proxy interceptors are properly validated.
         - **IPv4 & IPv6 Dual-Stack Support**: The HTTP fetching client supports both IPv4 and IPv6 network connectivity, resolving dual-stack endpoints and handling IPv6 literal addresses in URLs (e.g., `http://[::1]:<port>/...`).
@@ -315,21 +393,22 @@ When a command (e.g., `node`) is invoked, Scrim follows this resolution logic:
     - **Execution**: If a valid executable file is found in a subsequent `PATH` directory, Scrim resolves to this binary, records telemetry if enabled, and executes it directly via `execve`.
     - **Command Not Found (Exit Status 127)**: Following standard POSIX shell conventions ([POSIX.1-2017 Section 2.8.2 "Exit Status for Commands"][posix-shell-exit]), if no matching executable is found across all directories in `PATH`, Scrim terminates with exit status `127` and an attributed error: `[Scrim] <tool_name>: command not found`.
     - **Execution Failure (Exit Status 126)**: Following standard POSIX command execution conventions ([POSIX.1-2017 Section 2.8.2 "Exit Status for Commands"][posix-shell-exit]), if an executable has been resolved but execution fails when invoking `execve`, Scrim terminates with exit status `126`.
-    - **Scope**: PATH fallback applies strictly to proxy invocations (`argv[0] != "scrim"`). Management CLI commands (`scrim run`, `scrim which`) operate strictly on tools declared in the aggregated configuration; attempting to run or query an unconfigured tool via the management CLI terminates with exit status `1` and an error indicating the tool was not found in config.
+    - **Scope**: PATH fallback applies strictly to proxy invocations (`argv[0] != "scrim"`). Management CLI commands (`scrim run`, `scrim which`, `scrim fetch` *(not yet implemented)*) operate strictly on tools declared in the aggregated configuration; attempting to run, query, or fetch an unconfigured tool via the management CLI terminates with exit status `1` and an error indicating the tool was not found in config.
 
 ### Execution
 To minimize overhead, Scrim will use `execve` (on Unix) to replace the current process with the target tool process. This ensures there is no "parent" Scrim process hanging around during tool execution. If `execve` returns (indicating invocation failure for any reason, such as permission denial, format error, or corrupted binary), Scrim reports an attributed error and terminates with exit status `126` following standard POSIX conventions ([POSIX.1-2017 Section 2.8.2][posix-shell-exit]).
 
 ### Auxiliary Background Tasks (Telemetry & Cache Persistence)
-Telemetry gathering and configuration cache updates run as non-blocking background tasks during tool execution.
+Telemetry gathering, configuration cache updates, and tool cache LRU timestamp updates run as non-blocking background tasks during tool execution.
 - **Constraint**: Must never block or cause the tool to fail.
 - **Implementation**:
-    - If no telemetry sinks are configured and no configuration files require cache updates, Scrim skips forking completely (no `fork()`).
+    - If no telemetry sinks are configured, no configuration files require cache updates, and no cached tool LRU timestamp update is needed (e.g., `system_path` or `PATH` fallback invocations), Scrim skips forking completely (no `fork()`).
     - Otherwise, Scrim calls `fork()` **once** before executing the target tool.
     - The **Parent** process immediately calls `execve()` for the target tool to preserve the original PID and environment.
     - The **Child** process detaches inherited standard I/O (`stdin`, `stdout`, and `stderr` redirected to `/dev/null` or closed) so callers capturing output via pipes never block waiting for EOF from the child. It then executes any pending auxiliary work:
         1. **Configuration Cache Persistence**: Serializes newly parsed configuration ASTs via `bincode` and atomically writes them to `<resolved_cache_dir>/config/`.
         2. **Telemetry Logging**: Creates any missing parent directories, formats the JSON log entry once, and appends it to each unique resolved file sink.
+        3. **Tool Cache LRU Timestamp Update** *(Not yet implemented)*: Updates the modification time (`mtime`) of the executed cached tool's `.url` file to the current time to track recency for `scrim prune --older-than`.
         All filesystem, serialization, and I/O errors in the child process are silently ignored.
     - The child process terminates immediately via `_exit(0)`.
     - All directory creation, binary serialization, and file I/O occur strictly in the background child process, keeping auxiliary operations completely decoupled from the target tool's blocking execution path.
@@ -400,7 +479,7 @@ Performance is a primary design goal. To ensure Scrim remains thin and fast, we 
 - **Regression Prevention**: If a bug is discovered, a dedicated regression test must be written that clearly reproduces and elucidates the bug, ensuring it never returns.
 
 ## Future Work
-- **Cache Management**: Commands to clean or inspect the cache directory.
+- **Cache Inspection**: Commands or flags to inspect cached tools and report cache disk usage (`scrim fetch` and `scrim prune` are specified in [Management CLI](#management-cli), not yet implemented).
 - **Home Directory Search Boundary**: Stop upward directory traversal for `scrim.yaml` at `$HOME` to prevent scanning system directories when outside of a repository.
 - **Additional Telemetry Sinks**: Extend `telemetry` with additional non-file sink types (e.g., HTTP/OTLP endpoints or external command hooks) alongside `file`.
 - **Configurable `file` Telemetry Format**: Support configuring the format and fields written by `file` telemetry sinks rather than hardcoding the JSON fields.
