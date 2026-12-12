@@ -107,6 +107,10 @@ crate.spec(
     package = "dlmalloc",
     version = "0.2",
 )
+crate.spec(
+    package = "humantime",
+    version = "2",
+)
 crate.from_specs()
 use_repo(crate, "crates")
 

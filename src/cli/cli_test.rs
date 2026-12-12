@@ -582,3 +582,82 @@ fn test_fetch_subcommand() {
         other => panic!("Expected Help, got {:?}", other),
     }
 }
+
+#[test]
+fn test_prune_subcommand() {
+    assert_eq!(
+        parse_management_cli(["scrim", "prune", "--unreferenced"]),
+        CliParseResult::Command(CliCommand::Prune {
+            tools: Vec::new(),
+            dry_run: false,
+            unreferenced: true,
+            older_than: None,
+            all: false,
+        })
+    );
+    assert_eq!(
+        parse_management_cli(["scrim", "prune", "-nu", "--older-than", "30d", "go", "node"]),
+        CliParseResult::Command(CliCommand::Prune {
+            tools: vec!["go".to_string(), "node".to_string()],
+            dry_run: true,
+            unreferenced: true,
+            older_than: Some("30d".to_string()),
+            all: false,
+        })
+    );
+    assert_eq!(
+        parse_management_cli(["scrim", "prune", "-a", "--dry-run", "go"]),
+        CliParseResult::Command(CliCommand::Prune {
+            tools: vec!["go".to_string()],
+            dry_run: true,
+            unreferenced: false,
+            older_than: None,
+            all: true,
+        })
+    );
+    assert_eq!(
+        parse_management_cli(["scrim", "prune", "--older-than", "2w"]),
+        CliParseResult::Command(CliCommand::Prune {
+            tools: Vec::new(),
+            dry_run: false,
+            unreferenced: false,
+            older_than: Some("2w".to_string()),
+            all: false,
+        })
+    );
+    assert_eq!(
+        parse_management_cli(["scrim", "prune"]),
+        CliParseResult::Error(
+            "at least one selector (--unreferenced, --older-than, or --all) is required for prune command".to_string()
+        )
+    );
+    assert_eq!(
+        parse_management_cli(["scrim", "prune", "-n", "go"]),
+        CliParseResult::Error(
+            "at least one selector (--unreferenced, --older-than, or --all) is required for prune command".to_string()
+        )
+    );
+    match parse_management_cli(["scrim", "prune", "--all", "--unreferenced"]) {
+        CliParseResult::Error(err) => {
+            assert!(!err.starts_with("error: "));
+            assert!(err.contains("cannot be used with"));
+        }
+        other => panic!("Expected Error, got {:?}", other),
+    }
+    match parse_management_cli(["scrim", "prune", "--all", "--older-than", "30d"]) {
+        CliParseResult::Error(err) => {
+            assert!(!err.starts_with("error: "));
+            assert!(err.contains("cannot be used with"));
+        }
+        other => panic!("Expected Error, got {:?}", other),
+    }
+    match parse_management_cli(["scrim", "help", "prune"]) {
+        CliParseResult::Help(text) => {
+            assert!(text.to_lowercase().contains("exit code"));
+            assert!(text.contains("--unreferenced"));
+            assert!(text.contains("--older-than"));
+            assert!(text.contains("--all"));
+        }
+        other => panic!("Expected Help, got {:?}", other),
+    }
+}

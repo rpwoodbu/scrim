@@ -659,6 +659,8 @@ pub struct Config {
     pub tools: BTreeMap<String, ToolConfig>,
     #[serde(skip)]
     pub warnings: Vec<String>,
+    #[serde(skip)]
+    pub parse_errors: Vec<String>,
 }
 
 impl Config {
@@ -678,6 +680,7 @@ impl Config {
             }
             self.tools.insert(tool_name, other_tool);
         }
+        self.parse_errors.extend(other.parse_errors);
         self.default_platform = None;
         self
     }
@@ -695,6 +698,7 @@ impl Config {
             imports: Vec::new(),
             tools: effective_tools,
             warnings: self.warnings.clone(),
+            parse_errors: self.parse_errors.clone(),
         })
     }
 
@@ -1025,26 +1029,34 @@ fn read_config_internal(
             let content = match std::fs::read_to_string(path) {
                 Ok(c) => c,
                 Err(e) => {
-                    scrim_warn!(
+                    let msg = format!(
                         "Failed to read configuration file '{}': {}. Ignoring file.",
                         path.display(),
                         e
                     );
+                    scrim_warn!("{}", msg);
                     import_stack.pop();
-                    return Ok(Config::default());
+                    return Ok(Config {
+                        parse_errors: vec![msg],
+                        ..Default::default()
+                    });
                 }
             };
 
             let mut p: Config = match serde_yaml::from_str(&content) {
                 Ok(c) => c,
                 Err(e) => {
-                    scrim_warn!(
+                    let msg = format!(
                         "Failed to parse configuration file '{}': {}. Ignoring file.",
                         path.display(),
                         e
                     );
+                    scrim_warn!("{}", msg);
                     import_stack.pop();
-                    return Ok(Config::default());
+                    return Ok(Config {
+                        parse_errors: vec![msg],
+                        ..Default::default()
+                    });
                 }
             };
 
@@ -1115,6 +1127,7 @@ fn read_config_internal(
         imports: Vec::new(),
         tools: parsed.tools,
         warnings: parsed.warnings,
+        parse_errors: parsed.parse_errors,
     };
 
     let result = before_config.merge(current_file_clean).merge(after_config);
@@ -1297,6 +1310,7 @@ impl From<CachedFileConfig> for Config {
                 })
                 .collect(),
             warnings: cached.warnings,
+            parse_errors: Vec::new(),
         }
     }
 }

@@ -1,6 +1,31 @@
 load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
 
 rust_library(
+    name = "pruner",
+    srcs = ["pruner.rs"],
+    crate_root = "pruner.rs",
+    edition = "2021",
+    visibility = ["//src/bin:__pkg__"],
+    deps = [
+        ":layout",
+        "//src/config",
+        "//src/logger",
+        "@crates//:humantime",
+    ],
+)
+
+rust_test(
+    name = "pruner_test",
+    srcs = ["pruner_test.rs"],
+    edition = "2021",
+    deps = [
+        ":pruner",
+        "//src/config",
+        "@crates//:tempfile",
+    ],
+)
+
+rust_library(
     name = "fetcher",
     srcs = ["fetcher.rs"],
     crate_root = "fetcher.rs",

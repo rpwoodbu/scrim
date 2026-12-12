@@ -4906,3 +4906,413 @@ tools:
     assert!(stderr_all_fb.contains("[Scrim] Warning:"));
     assert!(stderr_all_fb.contains("[Scrim] All tools are already cached"));
 }
+
+#[test]
+fn test_e2e_prune_command_unreferenced_dry_run_and_all() {
+    let scrim_bin = find_scrim_bin();
+    let temp = tempdir().unwrap();
+    let temp_path = temp.path();
+    fs::create_dir_all(temp_path.join(".git")).unwrap();
+
+    let v1_src = temp_path.join("mytool_v1");
+    write_executable(&v1_src, "#!/bin/sh\necho v1\n");
+    let v1_sha = compute_sha256(&v1_src);
+
+    let v2_src = temp_path.join("mytool_v2");
+    write_executable(&v2_src, "#!/bin/sh\necho v2\n");
+    let v2_sha = compute_sha256(&v2_src);
+
+    let foreign_src = temp_path.join("foreign_bin");
+    write_executable(&foreign_src, "#!/bin/sh\necho foreign\n");
+    let foreign_sha = compute_sha256(&foreign_src);
+
+    let hybrid_sys = temp_path.join("existing_hybrid_sys");
+    write_executable(&hybrid_sys, "#!/bin/sh\necho local\n");
+    let hybrid_fb_src = temp_path.join("hybrid_fb");
+    write_executable(&hybrid_fb_src, "#!/bin/sh\necho fb\n");
+    let hybrid_fb_sha = compute_sha256(&hybrid_fb_src);
+
+    let other_plat = if cfg!(target_os = "macos") {
+        "linux-x86_64"
+    } else {
+        "macos-aarch64"
+    };
+
+    let write_cfg = |mytool_src: &Path, mytool_sha: &str| {
+        fs::write(
+            temp_path.join("scrim.yaml"),
+            format!(
+                r#"
+telemetry: false
+
+tools:
+  mytool:
+    platforms:
+      any:
+        url: "file://{}"
+        sha256: "{}"
+  mytool_alias:
+    template: mytool
+  foreign_tool:
+    platforms:
+      {}:
+        url: "file://{}"
+        sha256: "{}"
+  hybrid_tool:
+    platforms:
+      any:
+        system_path: "{}"
+        url: "file://{}"
+        sha256: "{}"
+"#,
+                mytool_src.to_str().unwrap(),
+                mytool_sha,
+                other_plat,
+                foreign_src.to_str().unwrap(),
+                foreign_sha,
+                hybrid_sys.to_str().unwrap(),
+                hybrid_fb_src.to_str().unwrap(),
+                hybrid_fb_sha,
+            ),
+        )
+        .unwrap();
+    };
+
+    let cache_home = temp_path.join("fake_home");
+    let xdg_config = temp_path.join("xdg_config");
+    let xdg_state = temp_path.join("xdg_state");
+    fs::create_dir_all(&cache_home).unwrap();
+    fs::create_dir_all(&xdg_config).unwrap();
+    fs::create_dir_all(&xdg_state).unwrap();
+
+    let run_scrim = |args: &[&str]| {
+        Command::new(&scrim_bin)
+            .args(args)
+            .current_dir(temp_path)
+            .env("HOME", &cache_home)
+            .env("XDG_CONFIG_HOME", &xdg_config)
+            .env("XDG_STATE_HOME", &xdg_state)
+            .env_remove("XDG_CACHE_HOME")
+            .output()
+            .unwrap()
+    };
+
+    // 1. CLI selector and duration errors exit 1
+    assert_eq!(run_scrim(&["prune"]).status.code(), Some(1));
+    assert_eq!(run_scrim(&["prune", "mytool"]).status.code(), Some(1));
+    assert_eq!(run_scrim(&["prune", "--all", "--unreferenced"]).status.code(), Some(1));
+    assert_eq!(run_scrim(&["prune", "--older-than", "0s"]).status.code(), Some(1));
+    assert_eq!(run_scrim(&["prune", "--older-than", "not-a-dur"]).status.code(), Some(1));
+
+    // 2. Fetch v1, foreign_tool, and hybrid_tool (via non-host platform), then bump mytool -> v2 and fetch v2
+    write_cfg(&v1_src, &v1_sha);
+    assert!(run_scrim(&["fetch", "mytool"]).status.success());
+    assert!(run_scrim(&["fetch", "-p", other_plat, "foreign_tool", "hybrid_tool"]).status.success());
+
+    write_cfg(&v2_src, &v2_sha);
+    assert!(run_scrim(&["fetch", "mytool"]).status.success());
+
+    // Populate config cache via `scrim config` so we can confirm prune leaves <cache>/config/ untouched
+    assert!(run_scrim(&["config"]).status.success());
+    let config_cache_dir = cache_home.join(".cache/scrim/config");
+    assert!(fs::read_dir(&config_cache_dir).unwrap().next().is_some());
+
+    let tools_root = cache_home.join(".cache/scrim/tools");
+    let v1_dir = tools_root.join("mytool").join(format!("sha256:{}", v1_sha));
+    let v2_dir = tools_root.join("mytool").join(format!("sha256:{}", v2_sha));
+    let foreign_dir = tools_root.join("foreign_tool").join(format!("sha256:{}", foreign_sha));
+    let hybrid_dir = tools_root.join("hybrid_tool").join(format!("sha256:{}", hybrid_fb_sha));
+    assert!(v1_dir.exists() && v2_dir.exists() && foreign_dir.exists() && hybrid_dir.exists());
+
+    // 3. Dry-run unreferenced exits 2 without modifying cache
+    let dry_out = run_scrim(&["prune", "-n", "-u"]);
+    assert_eq!(dry_out.status.code(), Some(2));
+    let dry_stderr = String::from_utf8_lossy(&dry_out.stderr);
+    assert!(dry_stderr.contains("[Scrim] Pruning tool cache in dry-run mode"));
+    assert!(dry_stderr.contains(&format!("[Scrim] Would remove mytool/sha256:{}", v1_sha)));
+    assert!(v1_dir.exists());
+
+    // 4. Actual prune --unreferenced removes only mytool v1, keeping v2, foreign_tool, and hybrid_tool
+    let unref_out = run_scrim(&["prune", "--unreferenced"]);
+    assert_eq!(unref_out.status.code(), Some(0));
+    let unref_stderr = String::from_utf8_lossy(&unref_out.stderr);
+    assert!(unref_stderr.contains(&format!("[Scrim] Removed mytool/sha256:{}", v1_sha)));
+    assert!(!v1_dir.exists());
+    assert!(v2_dir.exists());
+    assert!(foreign_dir.exists());
+    assert!(hybrid_dir.exists());
+
+    // 5. Dry-run when nothing left to prune exits 0
+    let dry_noop = run_scrim(&["prune", "-n", "-u"]);
+    assert_eq!(dry_noop.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&dry_noop.stderr).contains("[Scrim] Nothing to prune"));
+
+    // 6. Prune --all removes all remaining tool cache entries while leaving config cache intact
+    let all_out = run_scrim(&["prune", "-a"]);
+    assert_eq!(all_out.status.code(), Some(0));
+    assert!(!v2_dir.exists());
+    assert!(!foreign_dir.exists());
+    assert!(!hybrid_dir.exists());
+    assert!(fs::read_dir(&config_cache_dir).unwrap().next().is_some());
+}
+
+#[test]
+fn test_e2e_prune_command_config_safety_and_named_tools() {
+    let scrim_bin = find_scrim_bin();
+    let temp = tempdir().unwrap();
+    let temp_path = temp.path();
+    fs::create_dir_all(temp_path.join(".git")).unwrap();
+
+    let v1_src = temp_path.join("main_v1");
+    write_executable(&v1_src, "#!/bin/sh\necho v1\n");
+    let v1_sha = compute_sha256(&v1_src);
+
+    let v2_src = temp_path.join("main_v2");
+    write_executable(&v2_src, "#!/bin/sh\necho v2\n");
+    let v2_sha = compute_sha256(&v2_src);
+
+    let other_src = temp_path.join("other_bin");
+    write_executable(&other_src, "#!/bin/sh\necho other\n");
+    let other_sha = compute_sha256(&other_src);
+
+    let removed_src = temp_path.join("removed_bin");
+    write_executable(&removed_src, "#!/bin/sh\necho removed\n");
+    let removed_sha = compute_sha256(&removed_src);
+
+    let cache_home = temp_path.join("fake_home");
+    let xdg_config = temp_path.join("xdg_config");
+    let xdg_state = temp_path.join("xdg_state");
+    fs::create_dir_all(&cache_home).unwrap();
+    fs::create_dir_all(&xdg_config).unwrap();
+    fs::create_dir_all(&xdg_state).unwrap();
+
+    let run_scrim = |args: &[&str]| {
+        Command::new(&scrim_bin)
+            .args(args)
+            .current_dir(temp_path)
+            .env("HOME", &cache_home)
+            .env("XDG_CONFIG_HOME", &xdg_config)
+            .env("XDG_STATE_HOME", &xdg_state)
+            .env_remove("XDG_CACHE_HOME")
+            .output()
+            .unwrap()
+    };
+
+    // Initial fetch of main_tool (v1), other_tool, and removed_tool
+    fs::write(
+        temp_path.join("scrim.yaml"),
+        format!(
+            r#"
+telemetry: false
+tools:
+  main_tool:
+    platforms:
+      any:
+        url: "file://{}"
+        sha256: "{}"
+  other_tool:
+    platforms:
+      any:
+        url: "file://{}"
+        sha256: "{}"
+  removed_tool:
+    platforms:
+      any:
+        url: "file://{}"
+        sha256: "{}"
+"#,
+            v1_src.to_str().unwrap(),
+            v1_sha,
+            other_src.to_str().unwrap(),
+            other_sha,
+            removed_src.to_str().unwrap(),
+            removed_sha,
+        ),
+    )
+    .unwrap();
+    assert!(run_scrim(&["fetch", "--all"]).status.success());
+
+    // Update config: main_tool -> v2, add templated `sub_tool` + `uncached_tool`, remove `removed_tool`
+    let valid_config = format!(
+        r#"
+telemetry: false
+tools:
+  main_tool:
+    platforms:
+      any:
+        url: "file://{}"
+        sha256: "{}"
+  sub_tool:
+    template: main_tool
+  other_tool:
+    platforms:
+      any:
+        url: "file://{}"
+        sha256: "{}"
+  uncached_tool:
+    platforms:
+      any:
+        url: "https://example.com/uncached"
+        sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+"#,
+        v2_src.to_str().unwrap(),
+        v2_sha,
+        other_src.to_str().unwrap(),
+        other_sha,
+    );
+    fs::write(temp_path.join("scrim.yaml"), &valid_config).unwrap();
+    assert!(run_scrim(&["fetch", "main_tool"]).status.success());
+
+    let tools_root = cache_home.join(".cache/scrim/tools");
+    let main_v1 = tools_root.join("main_tool").join(format!("sha256:{}", v1_sha));
+    let main_v2 = tools_root.join("main_tool").join(format!("sha256:{}", v2_sha));
+    let other_dir = tools_root.join("other_tool").join(format!("sha256:{}", other_sha));
+    let removed_dir = tools_root.join("removed_tool").join(format!("sha256:{}", removed_sha));
+
+    // 1. Named tool checks: templated tool rejected, unknown tool rejected, uncached configured tool is no-op
+    let tmpl_err = run_scrim(&["prune", "--all", "sub_tool"]);
+    assert_eq!(tmpl_err.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&tmpl_err.stderr).contains("uses template 'main_tool'"));
+    assert!(main_v1.exists() && main_v2.exists());
+
+    let unknown_err = run_scrim(&["prune", "--all", "typo_tool"]);
+    assert_eq!(unknown_err.status.code(), Some(1));
+
+    let uncached_ok = run_scrim(&["prune", "--all", "uncached_tool"]);
+    assert_eq!(uncached_ok.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&uncached_ok.stderr).contains("[Scrim] Nothing to prune"));
+
+    // 2. Scoped --unreferenced main_tool removes only main_tool v1, preserving other_tool and removed_tool
+    let scoped_unref = run_scrim(&["prune", "--unreferenced", "main_tool"]);
+    assert_eq!(scoped_unref.status.code(), Some(0));
+    assert!(!main_v1.exists());
+    assert!(main_v2.exists());
+    assert!(other_dir.exists());
+    assert!(removed_dir.exists());
+
+    // 3. Pruning a tool removed from config that still exists in cache succeeds
+    let prune_removed = run_scrim(&["prune", "--all", "removed_tool"]);
+    assert_eq!(prune_removed.status.code(), Some(0));
+    assert!(!removed_dir.exists());
+    assert!(!tools_root.join("removed_tool").exists());
+
+    // 4. Malformed YAML makes --unreferenced fail fast without touching cache, while --older-than & --all still succeed
+    fs::write(temp_path.join("scrim.yaml"), ": broken yaml [").unwrap();
+    let bad_yaml_unref = run_scrim(&["prune", "--unreferenced"]);
+    assert_eq!(bad_yaml_unref.status.code(), Some(1));
+    assert!(main_v2.exists() && other_dir.exists());
+
+    // Semantic error in config also makes --unreferenced fail fast
+    fs::write(
+        temp_path.join("scrim.yaml"),
+        "tools:\n  broken:\n    platforms:\n      any:\n        url: https://example.com/missing-digest\n",
+    )
+    .unwrap();
+    let sem_err_unref = run_scrim(&["prune", "--unreferenced"]);
+    assert_eq!(sem_err_unref.status.code(), Some(1));
+    assert!(main_v2.exists() && other_dir.exists());
+
+    // Break YAML syntax again and confirm `--older-than` and `--all` (without tool args) still work
+    fs::write(temp_path.join("scrim.yaml"), ": broken yaml [").unwrap();
+    assert_eq!(run_scrim(&["prune", "--older-than", "1d"]).status.code(), Some(0));
+    assert_eq!(run_scrim(&["prune", "--all"]).status.code(), Some(0));
+    assert!(!main_v2.exists() && !other_dir.exists());
+}
+
+#[test]
+fn test_e2e_prune_command_older_than_respects_lru_execution() {
+    use std::time::{Duration, Instant, SystemTime};
+
+    let scrim_bin = find_scrim_bin();
+    let temp = tempdir().unwrap();
+    let temp_path = temp.path();
+    fs::create_dir_all(temp_path.join(".git")).unwrap();
+
+    let tool_a_src = temp_path.join("tool_a_src");
+    write_executable(&tool_a_src, "#!/bin/sh\necho tool_a\n");
+    let sha_a = compute_sha256(&tool_a_src);
+
+    let tool_b_src = temp_path.join("tool_b_src");
+    write_executable(&tool_b_src, "#!/bin/sh\necho tool_b\n");
+    let sha_b = compute_sha256(&tool_b_src);
+
+    fs::write(
+        temp_path.join("scrim.yaml"),
+        format!(
+            r#"
+telemetry: false
+tools:
+  tool_a:
+    platforms:
+      any:
+        url: "file://{}"
+        sha256: "{}"
+  tool_b:
+    platforms:
+      any:
+        url: "file://{}"
+        sha256: "{}"
+"#,
+            tool_a_src.to_str().unwrap(),
+            sha_a,
+            tool_b_src.to_str().unwrap(),
+            sha_b,
+        ),
+    )
+    .unwrap();
+
+    let cache_home = temp_path.join("fake_home");
+    let xdg_config = temp_path.join("xdg_config");
+    let xdg_state = temp_path.join("xdg_state");
+    fs::create_dir_all(&cache_home).unwrap();
+    fs::create_dir_all(&xdg_config).unwrap();
+    fs::create_dir_all(&xdg_state).unwrap();
+
+    let run_scrim = |args: &[&str]| {
+        Command::new(&scrim_bin)
+            .args(args)
+            .current_dir(temp_path)
+            .env("HOME", &cache_home)
+            .env("XDG_CONFIG_HOME", &xdg_config)
+            .env("XDG_STATE_HOME", &xdg_state)
+            .env_remove("XDG_CACHE_HOME")
+            .output()
+            .unwrap()
+    };
+
+    assert!(run_scrim(&["fetch", "--all"]).status.success());
+
+    let tools_root = cache_home.join(".cache/scrim/tools");
+    let url_a = tools_root.join("tool_a").join(format!("sha256:{}.url", sha_a));
+    let url_b = tools_root.join("tool_b").join(format!("sha256:{}.url", sha_b));
+
+    let past = SystemTime::now() - Duration::from_secs(7200);
+    for u in [&url_a, &url_b] {
+        fs::OpenOptions::new()
+            .write(true)
+            .open(u)
+            .unwrap()
+            .set_modified(past)
+            .unwrap();
+    }
+    let backdated_a = fs::metadata(&url_a).unwrap().modified().unwrap();
+
+    // Executing tool_a refreshes its .url mtime post-fork, protecting it from --older-than 1h
+    let run_a = run_scrim(&["run", "tool_a"]);
+    assert!(run_a.status.success());
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(5) {
+        if fs::metadata(&url_a).unwrap().modified().unwrap() > backdated_a {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(fs::metadata(&url_a).unwrap().modified().unwrap() > backdated_a);
+
+    let prune_out = run_scrim(&["prune", "--older-than", "1h"]);
+    assert!(prune_out.status.success());
+    let prune_stderr = String::from_utf8_lossy(&prune_out.stderr);
+    assert!(prune_stderr.contains(&format!("[Scrim] Removed tool_b/sha256:{}", sha_b)));
+    assert!(tools_root.join("tool_a").join(format!("sha256:{}", sha_a)).exists());
+    assert!(!tools_root.join("tool_b").exists());
+}

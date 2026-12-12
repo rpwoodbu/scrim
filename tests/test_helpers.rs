@@ -193,15 +193,17 @@ pub const TEST_SERVER_KEY_DER: &[u8] = &[48, 130, 4, 190, 2, 1, 0, 48, 13, 6, 9,
 /// Starts a mock HTTPS server on 127.0.0.1 on an ephemeral port presenting a certificate
 /// signed by `TEST_CA_CERT_PEM` for `localhost` and `127.0.0.1`.
 pub fn start_mock_https_server(payload: Vec<u8>, max_connections: usize) -> (u16, thread::JoinHandle<()>) {
-    let _ = rustls::crypto::ring::default_provider().install_default();
-
     let cert = CertificateDer::from(TEST_SERVER_CERT_DER.to_vec());
     let key = PrivateKeyDer::Pkcs8(TEST_SERVER_KEY_DER.to_vec().into());
 
-    let server_config = rustls::ServerConfig::builder()
-        .with_no_client_auth()
-        .with_single_cert(vec![cert], key)
-        .expect("Failed to build ServerConfig");
+    let server_config = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .expect("Failed to configure TLS protocol versions")
+    .with_no_client_auth()
+    .with_single_cert(vec![cert], key)
+    .expect("Failed to build ServerConfig");
     let server_config = Arc::new(server_config);
 
     let listener = TcpListener::bind("127.0.0.1:0").expect("Failed to bind TcpListener");

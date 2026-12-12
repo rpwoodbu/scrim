@@ -147,6 +147,7 @@ pub fn resolve_effective_config_for_platform(
             imports: Vec::new(),
             tools: effective_tools,
             warnings: config.warnings.clone(),
+            parse_errors: config.parse_errors.clone(),
         },
         errors,
     }

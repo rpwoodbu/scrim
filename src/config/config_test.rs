@@ -736,6 +736,7 @@ fn test_config_serialization_order() {
         imports: Vec::new(),
         tools,
         warnings: Vec::new(),
+        parse_errors: Vec::new(),
     };
 
     let yaml = serde_yaml::to_string(&config).unwrap();
@@ -1114,6 +1115,7 @@ fn test_format_yaml() {
         imports: Vec::new(),
         tools,
         warnings: Vec::new(),
+        parse_errors: Vec::new(),
     };
 
     // Full configuration
@@ -1928,4 +1930,54 @@ fn test_config_caching_unwritable_cache_dir_fail_open() {
 
     // Persisting to an unwritable location must fail open silently without panic
     pending[0].persist();
+}
+
+#[test]
+fn test_parse_errors_tracked_across_layers_and_imports() {
+    let root = tempdir().unwrap();
+
+    // Valid parent config + malformed child config
+    let parent_config = root.path().join("scrim.yaml");
+    fs::write(
+        &parent_config,
+        "tools:\n  parent_tool:\n    platforms:\n      linux-x86_64:\n        system_path: /bin/parent\n",
+    )
+    .unwrap();
+
+    let child_dir = root.path().join("child");
+    fs::create_dir_all(&child_dir).unwrap();
+    fs::write(child_dir.join("scrim.yaml"), ": invalid yaml [").unwrap();
+
+    let loaded = load_config(&child_dir, Some(root.path()), None).unwrap();
+    assert!(loaded.tools.contains_key("parent_tool"));
+    assert_eq!(loaded.parse_errors.len(), 1);
+    assert!(loaded.parse_errors[0].contains("Failed to parse configuration file"));
+
+    // Valid config with invalid default_platform emits warnings, NOT parse_errors
+    let valid_with_warning_yaml =
+        "default_platform: bad_plat\ntools:\n  t:\n    platforms:\n      any:\n        system_path: /bin/true\n";
+    let parsed_with_warning = Config::parse_str(valid_with_warning_yaml).unwrap();
+    assert!(parsed_with_warning.parse_errors.is_empty());
+    assert!(!parsed_with_warning.warnings.is_empty());
+
+    let valid_with_warning_dir = tempdir().unwrap();
+    let valid_file = valid_with_warning_dir.path().join("scrim.yaml");
+    fs::write(&valid_file, valid_with_warning_yaml).unwrap();
+    let valid_cfg = read_config(&valid_file).unwrap();
+    assert!(valid_cfg.parse_errors.is_empty());
+    assert!(valid_cfg.tools.contains_key("t"));
+
+    // Malformed imported file propagates parse_errors
+    let import_dir = tempdir().unwrap();
+    fs::write(import_dir.path().join("bad_imp.yaml"), "unknown_top_level_field: 123\n").unwrap();
+    let main_imp = import_dir.path().join("scrim.yaml");
+    fs::write(
+        &main_imp,
+        "imports:\n  - bad_imp.yaml\ntools:\n  ok_tool:\n    platforms:\n      any:\n        system_path: /bin/true\n",
+    )
+    .unwrap();
+    let imp_cfg = read_config(&main_imp).unwrap();
+    assert!(imp_cfg.tools.contains_key("ok_tool"));
+    assert_eq!(imp_cfg.parse_errors.len(), 1);
+    assert!(imp_cfg.parse_errors[0].contains("bad_imp.yaml"));
 }

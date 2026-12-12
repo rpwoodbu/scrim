@@ -21,6 +21,13 @@ pub enum CliCommand {
         dry_run: bool,
         prune: bool,
     },
+    Prune {
+        tools: Vec<String>,
+        dry_run: bool,
+        unreferenced: bool,
+        older_than: Option<String>,
+        all: bool,
+    },
     Run {
         tool: String,
         args: Vec<OsString>,
@@ -133,6 +140,52 @@ pub fn build_cli() -> Command {
                 .arg(Arg::new("dir").value_name("DIR")),
         )
         .subcommand(
+            Command::new("prune")
+                .about("Removes entries from the tool cache matching explicit selection criteria.")
+                .after_help(
+                    "Exit codes in dry-run mode:\n  \
+                     0  Nothing to prune\n  \
+                     2  Entries would be pruned\n  \
+                     1  An error occurred",
+                )
+                .arg(
+                    Arg::new("dry_run")
+                        .long("dry-run")
+                        .short('n')
+                        .action(clap::ArgAction::SetTrue)
+                        .help("Perform a dry run without modifying the cache."),
+                )
+                .arg(
+                    Arg::new("unreferenced")
+                        .long("unreferenced")
+                        .short('u')
+                        .action(clap::ArgAction::SetTrue)
+                        .conflicts_with("all")
+                        .help("Prune cached entries not referenced by the active configuration."),
+                )
+                .arg(
+                    Arg::new("older_than")
+                        .long("older-than")
+                        .value_name("DURATION")
+                        .conflicts_with("all")
+                        .help("Prune cached entries not used within DURATION (e.g., 30d, 2w, 12h)."),
+                )
+                .arg(
+                    Arg::new("all")
+                        .long("all")
+                        .short('a')
+                        .action(clap::ArgAction::SetTrue)
+                        .conflicts_with_all(["unreferenced", "older_than"])
+                        .help("Prune all matching cached entries, including referenced entries."),
+                )
+                .arg(
+                    Arg::new("tools")
+                        .value_name("TOOL")
+                        .num_args(0..)
+                        .help("Optional tool name(s) to restrict pruning to."),
+                ),
+        )
+        .subcommand(
             Command::new("run")
                 .about("Runs a defined tool directly without requiring a link.")
                 .arg(
@@ -221,6 +274,29 @@ where
                     dir,
                     dry_run,
                     prune,
+                })
+            }
+            Some(("prune", sub_matches)) => {
+                let dry_run = sub_matches.get_flag("dry_run");
+                let unreferenced = sub_matches.get_flag("unreferenced");
+                let older_than = sub_matches.get_one::<String>("older_than").cloned();
+                let all = sub_matches.get_flag("all");
+                if !all && !unreferenced && older_than.is_none() {
+                    return CliParseResult::Error(
+                        "at least one selector (--unreferenced, --older-than, or --all) is required for prune command".to_string(),
+                    );
+                }
+                let tools: Vec<String> = sub_matches
+                    .get_many::<String>("tools")
+                    .unwrap_or_default()
+                    .cloned()
+                    .collect();
+                CliParseResult::Command(CliCommand::Prune {
+                    tools,
+                    dry_run,
+                    unreferenced,
+                    older_than,
+                    all,
                 })
             }
             Some(("run", sub_matches)) => {

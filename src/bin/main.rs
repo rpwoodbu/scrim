@@ -187,6 +187,51 @@ fn handle_management_command(args: &[std::ffi::OsString], app_env: &AppEnvironme
                 }
             }
         }
+        CliParseResult::Command(CliCommand::Prune {
+            tools,
+            dry_run,
+            unreferenced,
+            older_than,
+            all,
+        }) => {
+            let max_age = match older_than {
+                Some(raw) => match pruner::parse_older_than(&raw) {
+                    Ok(dur) => Some(dur),
+                    Err(e) => {
+                        scrim_error!("{}", e);
+                        std::process::exit(1);
+                    }
+                },
+                None => None,
+            };
+            let config = if unreferenced || !tools.is_empty() {
+                Some(load_configuration(app_env))
+            } else {
+                None
+            };
+            let base_cache = config::resolve_cache_dir(
+                app_env.xdg_cache_home.as_deref(),
+                app_env.home_dir.as_deref(),
+            );
+            let opts = pruner::PruneOptions {
+                tools: &tools,
+                dry_run,
+                unreferenced,
+                older_than: max_age,
+                all,
+            };
+            match pruner::prune_cache(&base_cache, config.as_ref(), &opts) {
+                Ok(modified) => {
+                    if dry_run && modified {
+                        std::process::exit(2);
+                    }
+                }
+                Err(e) => {
+                    scrim_error!("{}", e);
+                    std::process::exit(1);
+                }
+            }
+        }
         CliParseResult::Command(CliCommand::Run {
             tool,
             args,

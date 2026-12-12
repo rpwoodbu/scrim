@@ -14,9 +14,10 @@ rust_binary(
     stamp = -1,
     visibility = ["//visibility:public"],
     deps = [
+        "//src/cache:fetcher",
+        "//src/cache:pruner",
         "//src/cli",
         "//src/config",
-        "//src/cache:fetcher",
         "//src/linker",
         "//src/logger",
         "//src/lookup",
