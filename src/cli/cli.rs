@@ -10,6 +10,12 @@ pub enum CliCommand {
         platform: Option<String>,
         allow_fallback: bool,
     },
+    Fetch {
+        tools: Vec<String>,
+        all: bool,
+        platform: Option<String>,
+        allow_fallback: bool,
+    },
     Links {
         dir: PathBuf,
         dry_run: bool,
@@ -66,6 +72,40 @@ pub fn build_cli() -> Command {
                         .help("Fall back to lower-precedence configuration layers if tool configuration is invalid."),
                 )
                 .arg(Arg::new("tool").value_name("TOOL")),
+        )
+        .subcommand(
+            Command::new("fetch")
+                .about(
+                    "Pre-fetches one or more tools (or all configured tools) into the tool cache without executing them.",
+                )
+                .arg(
+                    Arg::new("all")
+                        .long("all")
+                        .short('a')
+                        .action(clap::ArgAction::SetTrue)
+                        .conflicts_with("tools")
+                        .help("Fetch all tools configured for the target platform."),
+                )
+                .arg(
+                    Arg::new("platform")
+                        .long("platform")
+                        .short('p')
+                        .value_name("PLATFORM")
+                        .help("Target platform to evaluate."),
+                )
+                .arg(
+                    Arg::new("allow_fallback")
+                        .long("allow-fallback")
+                        .action(clap::ArgAction::SetTrue)
+                        .help("Fall back to lower-precedence configuration layers if tool configuration is invalid."),
+                )
+                .arg(
+                    Arg::new("tools")
+                        .value_name("TOOL")
+                        .num_args(1..)
+                        .conflicts_with("all")
+                        .help("Tool name(s) to fetch."),
+                ),
         )
         .subcommand(
             Command::new("links")
@@ -144,6 +184,27 @@ where
                 let allow_fallback = sub_matches.get_flag("allow_fallback");
                 CliParseResult::Command(CliCommand::Config {
                     tool,
+                    platform,
+                    allow_fallback,
+                })
+            }
+            Some(("fetch", sub_matches)) => {
+                let all = sub_matches.get_flag("all");
+                let tools: Vec<String> = sub_matches
+                    .get_many::<String>("tools")
+                    .unwrap_or_default()
+                    .cloned()
+                    .collect();
+                if !all && tools.is_empty() {
+                    return CliParseResult::Error(
+                        "specify one or more tool names or --all for fetch command".to_string(),
+                    );
+                }
+                let platform = sub_matches.get_one::<String>("platform").cloned();
+                let allow_fallback = sub_matches.get_flag("allow_fallback");
+                CliParseResult::Command(CliCommand::Fetch {
+                    tools,
+                    all,
                     platform,
                     allow_fallback,
                 })

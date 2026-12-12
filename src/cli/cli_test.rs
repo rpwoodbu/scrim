@@ -499,3 +499,86 @@ fn test_run_subcommand_with_h_flag() {
         })
     );
 }
+
+#[test]
+fn test_fetch_subcommand() {
+    assert_eq!(
+        parse_management_cli(["scrim", "fetch", "go"]),
+        CliParseResult::Command(CliCommand::Fetch {
+            tools: vec!["go".to_string()],
+            all: false,
+            platform: None,
+            allow_fallback: false,
+        })
+    );
+    assert_eq!(
+        parse_management_cli(["scrim", "fetch", "go", "node"]),
+        CliParseResult::Command(CliCommand::Fetch {
+            tools: vec!["go".to_string(), "node".to_string()],
+            all: false,
+            platform: None,
+            allow_fallback: false,
+        })
+    );
+    assert_eq!(
+        parse_management_cli(["scrim", "fetch", "--all"]),
+        CliParseResult::Command(CliCommand::Fetch {
+            tools: Vec::new(),
+            all: true,
+            platform: None,
+            allow_fallback: false,
+        })
+    );
+    assert_eq!(
+        parse_management_cli(["scrim", "fetch", "-a", "-p", "macos-aarch64", "--allow-fallback"]),
+        CliParseResult::Command(CliCommand::Fetch {
+            tools: Vec::new(),
+            all: true,
+            platform: Some("macos-aarch64".to_string()),
+            allow_fallback: true,
+        })
+    );
+    assert_eq!(
+        parse_management_cli(["scrim", "fetch", "--platform", "linux-aarch64", "--allow-fallback", "go", "node"]),
+        CliParseResult::Command(CliCommand::Fetch {
+            tools: vec!["go".to_string(), "node".to_string()],
+            all: false,
+            platform: Some("linux-aarch64".to_string()),
+            allow_fallback: true,
+        })
+    );
+    assert_eq!(
+        parse_management_cli(["scrim", "fetch"]),
+        CliParseResult::Error(
+            "specify one or more tool names or --all for fetch command".to_string()
+        )
+    );
+    assert_eq!(
+        parse_management_cli(["scrim", "fetch", "-p", "linux-x86_64"]),
+        CliParseResult::Error(
+            "specify one or more tool names or --all for fetch command".to_string()
+        )
+    );
+    match parse_management_cli(["scrim", "fetch", "--all", "go"]) {
+        CliParseResult::Error(err) => {
+            assert!(!err.starts_with("error: "));
+            assert!(err.contains("cannot be used with"));
+        }
+        other => panic!("Expected Error, got {:?}", other),
+    }
+    match parse_management_cli(["scrim", "fetch", "--unknown", "go"]) {
+        CliParseResult::Error(err) => {
+            assert!(!err.starts_with("error: "));
+            assert!(err.contains("unexpected argument '--unknown'"));
+        }
+        other => panic!("Expected Error, got {:?}", other),
+    }
+    match parse_management_cli(["scrim", "help", "fetch"]) {
+        CliParseResult::Help(text) => {
+            assert!(text.contains("--all"));
+            assert!(text.contains("--platform"));
+            assert!(text.contains("--allow-fallback"));
+        }
+        other => panic!("Expected Help, got {:?}", other),
+    }
+}

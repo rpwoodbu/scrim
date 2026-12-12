@@ -119,6 +119,12 @@ Alternatively, you can run any configured tool directly without a link:
 scrim run go version
 ```
 
+To pre-populate the tool cache without executing tools (e.g., in CI or container builds):
+```bash
+scrim fetch go
+scrim fetch --all
+```
+
 Run `scrim help` to see administrative functions.
 
 ## Comparison to Alternatives

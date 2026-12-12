@@ -1,8 +1,10 @@
 use cli::{parse_management_cli, CliCommand, CliParseResult};
 use config::Config;
-use fetcher::{cached_binary_path, fetch_tool_with_status, refresh_url_mtime, tool_url_file};
+use fetcher::{
+    cached_binary_path, fetch_tool_with_status, refresh_url_mtime, tool_url_file,
+};
 use linker::create_links;
-use logger::scrim_error;
+use logger::{scrim_error, scrim_progress};
 use lookup::find_in_path;
 use resolver::{resolve_tool_for_platform_with_fallback, Resolution};
 use version::format_version;
@@ -106,22 +108,7 @@ fn handle_management_command(args: &[std::ffi::OsString], app_env: &AppEnvironme
             platform,
             allow_fallback,
         }) => {
-            let target_platform = match platform {
-                Some(p_str) => match config::Platform::parse(&p_str) {
-                    Ok(p) => p,
-                    Err(e) => {
-                        scrim_error!("{}", e);
-                        std::process::exit(1);
-                    }
-                },
-                None => match config::Platform::host() {
-                    Ok(p) => p,
-                    Err(e) => {
-                        scrim_error!("{}", e);
-                        std::process::exit(1);
-                    }
-                },
-            };
+            let target_platform = parse_target_platform(platform.as_deref());
             let config = load_configuration(app_env);
             if let Some(tool_name) = tool {
                 match resolver::resolve_effective_tool_for_platform(
@@ -138,15 +125,7 @@ fn handle_management_command(args: &[std::ffi::OsString], app_env: &AppEnvironme
                         }
                     },
                     Ok(None) => {
-                        if config.tools.contains_key(&tool_name) {
-                            scrim_error!(
-                                "Tool '{}' is not configured for platform '{}'",
-                                tool_name,
-                                target_platform
-                            );
-                        } else {
-                            scrim_error!("Tool '{}' not found in config", tool_name);
-                        }
+                        report_unconfigured_tool(&tool_name, &config, &target_platform);
                         std::process::exit(1);
                     }
                     Err(e) => {
@@ -174,6 +153,14 @@ fn handle_management_command(args: &[std::ffi::OsString], app_env: &AppEnvironme
                     std::process::exit(1);
                 }
             }
+        }
+        CliParseResult::Command(CliCommand::Fetch {
+            tools,
+            all,
+            platform,
+            allow_fallback,
+        }) => {
+            fetch_tools(&tools, all, platform.as_deref(), allow_fallback, app_env);
         }
         CliParseResult::Command(CliCommand::Links {
             dir,
@@ -366,13 +353,8 @@ fn spawn_auxiliary_child(
     }
 }
 
-fn which_tool(
-    program_name: &str,
-    platform_arg: Option<&str>,
-    allow_fallback: bool,
-    app_env: &AppEnvironment,
-) {
-    let target_platform = match platform_arg {
+fn parse_target_platform(platform_arg: Option<&str>) -> config::Platform {
+    match platform_arg {
         Some(p_str) => match config::Platform::parse(p_str) {
             Ok(p) => p,
             Err(e) => {
@@ -387,7 +369,137 @@ fn which_tool(
                 std::process::exit(1);
             }
         },
+    }
+}
+
+fn report_unconfigured_tool(tool_name: &str, config: &Config, platform: &config::Platform) {
+    if config.tools.contains_key(tool_name) {
+        scrim_error!(
+            "Tool '{}' is not configured for platform '{}'",
+            tool_name,
+            platform
+        );
+    } else {
+        scrim_error!("Tool '{}' not found in config", tool_name);
+    }
+}
+
+fn fetch_tools(
+    requested_tools: &[String],
+    all: bool,
+    platform_arg: Option<&str>,
+    allow_fallback: bool,
+    app_env: &AppEnvironment,
+) {
+    let target_platform = parse_target_platform(platform_arg);
+    let is_host_platform = match platform_arg {
+        None => true,
+        Some(_) => config::Platform::host().ok().as_ref() == Some(&target_platform),
     };
+
+    let config = load_configuration(app_env);
+    let base_cache = config::resolve_cache_dir(
+        app_env.xdg_cache_home.as_deref(),
+        app_env.home_dir.as_deref(),
+    );
+
+    let tool_names: Vec<String> = if all {
+        config.tools.keys().cloned().collect()
+    } else {
+        requested_tools.to_vec()
+    };
+
+    let mut had_errors = false;
+    let mut fetched_count = 0usize;
+    let mut already_cached_count = 0usize;
+
+    for tool_name in &tool_names {
+        let resolution = match resolve_tool_for_platform_with_fallback(
+            tool_name,
+            &config,
+            &target_platform,
+            allow_fallback,
+        ) {
+            Ok(Some(res)) => res,
+            Ok(None) => {
+                if !all {
+                    report_unconfigured_tool(tool_name, &config, &target_platform);
+                    had_errors = true;
+                }
+                continue;
+            }
+            Err(e) => {
+                scrim_error!("{}", e);
+                had_errors = true;
+                continue;
+            }
+        };
+
+        let fetch_res = match resolution {
+            Resolution::SystemPath { path, fallback } => {
+                let use_system = fallback.is_none() || (is_host_platform && path.exists());
+                if use_system {
+                    if !all {
+                        scrim_progress!("Skipping {} (uses system_path)", tool_name);
+                    }
+                    continue;
+                }
+                fallback.unwrap()
+            }
+            Resolution::Fetch(fetch_res) => fetch_res,
+        };
+
+        match fetch_tool_with_status(
+            tool_name,
+            &fetch_res.cache_tool_name,
+            &fetch_res.url,
+            fetch_res.digest.algorithm.name(),
+            &fetch_res.digest.value,
+            fetch_res.archive_path.as_deref(),
+            &base_cache,
+        ) {
+            Ok(outcome) => {
+                if outcome.fetched {
+                    scrim_progress!("Fetched {}", tool_name);
+                    fetched_count += 1;
+                } else {
+                    let url_file = tool_url_file(
+                        &base_cache,
+                        &fetch_res.cache_tool_name,
+                        fetch_res.digest.algorithm.name(),
+                        &fetch_res.digest.value,
+                    );
+                    let _ = refresh_url_mtime(&url_file);
+                    already_cached_count += 1;
+                }
+            }
+            Err(e) => {
+                scrim_error!("Failed to fetch tool '{}': {}", tool_name, e);
+                had_errors = true;
+            }
+        }
+    }
+
+    if !had_errors && fetched_count == 0 && already_cached_count > 0 {
+        if !all && requested_tools.len() == 1 {
+            scrim_progress!("{} is already cached", requested_tools[0]);
+        } else {
+            scrim_progress!("All tools are already cached");
+        }
+    }
+
+    if had_errors {
+        std::process::exit(1);
+    }
+}
+
+fn which_tool(
+    program_name: &str,
+    platform_arg: Option<&str>,
+    allow_fallback: bool,
+    app_env: &AppEnvironment,
+) {
+    let target_platform = parse_target_platform(platform_arg);
     let config = load_configuration(app_env);
     let resolved = resolve_target_binary_path(
         program_name,
@@ -433,15 +545,7 @@ fn resolve_target_binary_path(
                     };
                 }
             }
-            if config.tools.contains_key(program_name) {
-                scrim_error!(
-                    "Tool '{}' is not configured for platform '{}'",
-                    program_name,
-                    platform
-                );
-            } else {
-                scrim_error!("Tool '{}' not found in config", program_name);
-            }
+            report_unconfigured_tool(program_name, config, platform);
             std::process::exit(1);
         }
         Err(e) => {

@@ -4474,3 +4474,435 @@ tools:
         let _ = fs::set_permissions(&url_file, rw_perms);
     }
 }
+
+#[test]
+fn test_e2e_fetch_command_single_and_multiple() {
+    use std::time::{Duration, SystemTime};
+
+    let scrim_bin = find_scrim_bin();
+    let temp = tempdir().unwrap();
+    let temp_path = temp.path();
+    fs::create_dir_all(temp_path.join(".git")).unwrap();
+
+    let marker_file = temp_path.join("executed_marker");
+    let alpha_src = temp_path.join("alpha_src");
+    write_executable(
+        &alpha_src,
+        &format!("#!/bin/sh\ntouch {}\necho alpha\n", marker_file.display()),
+    );
+    let alpha_sha256 = compute_sha256(&alpha_src);
+
+    let beta_src = temp_path.join("beta_src");
+    write_executable(&beta_src, "#!/bin/sh\necho beta\n");
+    let beta_sha256 = compute_sha256(&beta_src);
+
+    let sys_tool = temp_path.join("sys_only_bin");
+    write_executable(&sys_tool, "#!/bin/sh\necho sys\n");
+
+    let config_content = format!(
+        r#"
+telemetry: false
+
+tools:
+  alpha:
+    platforms:
+      any:
+        url: "file://{}"
+        sha256: "{}"
+  beta:
+    platforms:
+      any:
+        url: "file://{}"
+        sha256: "{}"
+  sys_only:
+    platforms:
+      any:
+        system_path: "{}"
+"#,
+        alpha_src.to_str().unwrap(),
+        alpha_sha256,
+        beta_src.to_str().unwrap(),
+        beta_sha256,
+        sys_tool.to_str().unwrap(),
+    );
+    fs::write(temp_path.join("scrim.yaml"), config_content).unwrap();
+
+    let cache_home = temp_path.join("fake_home");
+    let xdg_config = temp_path.join("xdg_config");
+    let xdg_state = temp_path.join("xdg_state");
+    fs::create_dir_all(&cache_home).unwrap();
+    fs::create_dir_all(&xdg_config).unwrap();
+    fs::create_dir_all(&xdg_state).unwrap();
+
+    let run_scrim = |args: &[&str]| {
+        Command::new(&scrim_bin)
+            .args(args)
+            .current_dir(temp_path)
+            .env("HOME", &cache_home)
+            .env("XDG_CONFIG_HOME", &xdg_config)
+            .env("XDG_STATE_HOME", &xdg_state)
+            .env_remove("XDG_CACHE_HOME")
+            .output()
+            .unwrap()
+    };
+
+    // 1. Bare `scrim fetch` and conflicting `--all <tool>` and invalid `--platform` fail
+    let bare = run_scrim(&["fetch"]);
+    assert_eq!(bare.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&bare.stderr).contains("[Scrim] Error:"));
+
+    let conflict = run_scrim(&["fetch", "--all", "alpha"]);
+    assert_eq!(conflict.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&conflict.stderr).contains("[Scrim] Error:"));
+
+    let bad_plat = run_scrim(&["fetch", "-p", "invalid-plat", "alpha"]);
+    assert_eq!(bad_plat.status.code(), Some(1));
+
+    // 2. Single tool fetch populates cache without executing the tool
+    let out1 = run_scrim(&["fetch", "alpha"]);
+    assert!(out1.status.success(), "stderr: {}", String::from_utf8_lossy(&out1.stderr));
+    let stderr1 = String::from_utf8_lossy(&out1.stderr);
+    assert!(stderr1.contains("[Scrim] Fetched alpha"), "stderr: {}", stderr1);
+    assert!(!marker_file.exists(), "scrim fetch must not execute fetched tools");
+
+    let alpha_bin = cache_home
+        .join(".cache/scrim/tools/alpha")
+        .join(format!("sha256:{}", alpha_sha256))
+        .join("alpha");
+    let alpha_url = cache_home
+        .join(".cache/scrim/tools/alpha")
+        .join(format!("sha256:{}.url", alpha_sha256));
+    assert!(alpha_bin.exists());
+    assert!(alpha_url.exists());
+
+    // 3. Remove source file & backdate .url mtime; repeat single fetch hits cache, refreshes mtime, logs concise message
+    fs::remove_file(&alpha_src).unwrap();
+    let past = SystemTime::now() - Duration::from_secs(3600);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&alpha_url)
+        .unwrap()
+        .set_modified(past)
+        .unwrap();
+    let backdated = fs::metadata(&alpha_url).unwrap().modified().unwrap();
+
+    let out2 = run_scrim(&["fetch", "alpha"]);
+    assert!(out2.status.success());
+    let stderr2 = String::from_utf8_lossy(&out2.stderr);
+    assert!(stderr2.contains("[Scrim] alpha is already cached"), "stderr: {}", stderr2);
+    assert!(
+        fs::metadata(&alpha_url).unwrap().modified().unwrap() > backdated,
+        "scrim fetch cache hit must refresh .url mtime"
+    );
+
+    // 4. Explicitly naming a pure system_path tool logs Skipping and exits 0
+    let out_sys = run_scrim(&["fetch", "sys_only"]);
+    assert!(out_sys.status.success());
+    let stderr_sys = String::from_utf8_lossy(&out_sys.stderr);
+    assert!(
+        stderr_sys.contains("[Scrim] Skipping sys_only (uses system_path)"),
+        "stderr: {}",
+        stderr_sys
+    );
+    assert!(!stderr_sys.contains("already cached"));
+
+    // 5. Multiple explicit tools: mixed skip + already cached + new fetch
+    let out_multi = run_scrim(&["fetch", "sys_only", "alpha", "beta"]);
+    assert!(out_multi.status.success());
+    let stderr_multi = String::from_utf8_lossy(&out_multi.stderr);
+    assert!(stderr_multi.contains("[Scrim] Skipping sys_only (uses system_path)"));
+    assert!(stderr_multi.contains("[Scrim] Fetched beta"));
+    assert!(!stderr_multi.contains("already cached"));
+
+    // 6. Repeat multiple fetch when all fetchable tools are already cached
+    let out_multi_cached = run_scrim(&["fetch", "alpha", "beta"]);
+    assert!(out_multi_cached.status.success());
+    let stderr_multi_cached = String::from_utf8_lossy(&out_multi_cached.stderr);
+    assert!(
+        stderr_multi_cached.contains("[Scrim] All tools are already cached"),
+        "stderr: {}",
+        stderr_multi_cached
+    );
+}
+
+#[test]
+fn test_e2e_fetch_command_all_platforms_and_hybrid() {
+    let scrim_bin = find_scrim_bin();
+    let temp = tempdir().unwrap();
+    let temp_path = temp.path();
+    fs::create_dir_all(temp_path.join(".git")).unwrap();
+
+    let bundle_src = temp_path.join("bundle_src");
+    fs::create_dir_all(bundle_src.join("bin")).unwrap();
+    write_executable(&bundle_src.join("bin/bundle_main"), "#!/bin/sh\necho main\n");
+    write_executable(&bundle_src.join("bin/bundle_sub"), "#!/bin/sh\necho sub\n");
+    let bundle_tar = temp_path.join("bundle.tar.gz");
+    let tar_status = Command::new("tar")
+        .arg("-czf")
+        .arg(&bundle_tar)
+        .arg("-C")
+        .arg(&bundle_src)
+        .arg("bin")
+        .status()
+        .unwrap();
+    assert!(tar_status.success());
+    let bundle_sha256 = compute_sha256(&bundle_tar);
+
+    let fallback_src = temp_path.join("fallback_src");
+    write_executable(&fallback_src, "#!/bin/sh\necho fallback\n");
+    let fallback_sha256 = compute_sha256(&fallback_src);
+
+    let foreign_src = temp_path.join("foreign_src");
+    write_executable(&foreign_src, "#!/bin/sh\necho foreign\n");
+    let foreign_sha256 = compute_sha256(&foreign_src);
+
+    let existing_sys = temp_path.join("existing_sys");
+    write_executable(&existing_sys, "#!/bin/sh\necho local\n");
+    let missing_sys = temp_path.join("missing_sys");
+
+    let other_platform = if cfg!(target_os = "macos") {
+        "linux-x86_64"
+    } else {
+        "macos-aarch64"
+    };
+
+    let config_content = format!(
+        r#"
+telemetry: false
+
+tools:
+  bundle_main:
+    platforms:
+      any:
+        url: "file://{bundle_tar}"
+        sha256: "{bundle_sha256}"
+        archive_path: "bin/bundle_main"
+  bundle_sub:
+    template: bundle_main
+    archive_path: "bin/bundle_sub"
+  sys_only:
+    platforms:
+      any:
+        system_path: "{existing_sys}"
+  hybrid_present:
+    platforms:
+      any:
+        system_path: "{existing_sys}"
+        url: "file://{fallback_src}"
+        sha256: "{fallback_sha256}"
+  hybrid_missing:
+    platforms:
+      any:
+        system_path: "{missing_sys}"
+        url: "file://{fallback_src}"
+        sha256: "{fallback_sha256}"
+  foreign_only:
+    platforms:
+      {other_platform}:
+        url: "file://{foreign_src}"
+        sha256: "{foreign_sha256}"
+"#,
+        bundle_tar = bundle_tar.to_str().unwrap(),
+        bundle_sha256 = bundle_sha256,
+        existing_sys = existing_sys.to_str().unwrap(),
+        fallback_src = fallback_src.to_str().unwrap(),
+        fallback_sha256 = fallback_sha256,
+        missing_sys = missing_sys.to_str().unwrap(),
+        other_platform = other_platform,
+        foreign_src = foreign_src.to_str().unwrap(),
+        foreign_sha256 = foreign_sha256,
+    );
+    fs::write(temp_path.join("scrim.yaml"), config_content).unwrap();
+
+    let cache_home = temp_path.join("fake_home");
+    let xdg_config = temp_path.join("xdg_config");
+    let xdg_state = temp_path.join("xdg_state");
+    fs::create_dir_all(&cache_home).unwrap();
+    fs::create_dir_all(&xdg_config).unwrap();
+    fs::create_dir_all(&xdg_state).unwrap();
+
+    let run_scrim = |args: &[&str]| {
+        Command::new(&scrim_bin)
+            .args(args)
+            .current_dir(temp_path)
+            .env("HOME", &cache_home)
+            .env("XDG_CONFIG_HOME", &xdg_config)
+            .env("XDG_STATE_HOME", &xdg_state)
+            .env_remove("XDG_CACHE_HOME")
+            .output()
+            .unwrap()
+    };
+
+    // 1. `scrim fetch --all` on host: fetches bundle_main (shared with bundle_sub) and hybrid_missing,
+    // skips sys_only and hybrid_present silently, and ignores foreign_only.
+    let out_all = run_scrim(&["fetch", "--all"]);
+    assert!(out_all.status.success(), "stderr: {}", String::from_utf8_lossy(&out_all.stderr));
+    let stderr_all = String::from_utf8_lossy(&out_all.stderr);
+    assert!(stderr_all.contains("[Scrim] Fetched bundle_main"), "stderr: {}", stderr_all);
+    assert!(stderr_all.contains("[Scrim] Fetched hybrid_missing"), "stderr: {}", stderr_all);
+    assert!(!stderr_all.contains("Skipping"), "Under --all, skips must be silent: {}", stderr_all);
+    assert!(!stderr_all.contains("Fetched bundle_sub"), "Templated tool should reuse cache: {}", stderr_all);
+
+    let tools_root = cache_home.join(".cache/scrim/tools");
+    assert!(tools_root.join("bundle_main").join(format!("sha256:{}", bundle_sha256)).exists());
+    assert!(!tools_root.join("bundle_sub").exists());
+    assert!(tools_root.join("hybrid_missing").join(format!("sha256:{}", fallback_sha256)).exists());
+    assert!(!tools_root.join("hybrid_present").exists());
+    assert!(!tools_root.join("foreign_only").exists());
+
+    // 2. Repeat `scrim fetch -a` logs All tools are already cached
+    let out_all_again = run_scrim(&["fetch", "-a"]);
+    assert!(out_all_again.status.success());
+    assert!(String::from_utf8_lossy(&out_all_again.stderr).contains("[Scrim] All tools are already cached"));
+
+    // 3. Explicit foreign_only on host platform errors
+    let out_foreign_host = run_scrim(&["fetch", "foreign_only"]);
+    assert_eq!(out_foreign_host.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out_foreign_host.stderr).contains("not configured for platform"));
+
+    // 4. Targeting `-p <other_platform>` fetches foreign_only AND fetches hybrid_present fallback
+    // (skipping local system_path existence check for non-host platform).
+    let out_foreign = run_scrim(&["fetch", "-p", other_platform, "foreign_only", "hybrid_present"]);
+    assert!(out_foreign.status.success(), "stderr: {}", String::from_utf8_lossy(&out_foreign.stderr));
+    let stderr_foreign = String::from_utf8_lossy(&out_foreign.stderr);
+    assert!(stderr_foreign.contains("[Scrim] Fetched foreign_only"));
+    assert!(stderr_foreign.contains("[Scrim] Fetched hybrid_present"));
+    assert!(tools_root.join("foreign_only").join(format!("sha256:{}", foreign_sha256)).exists());
+    assert!(tools_root.join("hybrid_present").join(format!("sha256:{}", fallback_sha256)).exists());
+}
+
+#[test]
+fn test_e2e_fetch_command_allow_fallback_and_best_effort_errors() {
+    let scrim_bin = find_scrim_bin();
+    let temp = tempdir().unwrap();
+    let temp_path = temp.path();
+    fs::create_dir_all(temp_path.join(".git")).unwrap();
+
+    let good_fallback_src = temp_path.join("good_fallback_src");
+    write_executable(&good_fallback_src, "#!/bin/sh\necho fallback_ok\n");
+    let good_fallback_sha = compute_sha256(&good_fallback_src);
+
+    let good_new_src = temp_path.join("good_new_src");
+    write_executable(&good_new_src, "#!/bin/sh\necho new_ok\n");
+    let good_new_sha = compute_sha256(&good_new_src);
+
+    let bad_src = temp_path.join("bad_src");
+    write_executable(&bad_src, "#!/bin/sh\necho bad\n");
+
+    let cache_home = temp_path.join("fake_home");
+    let xdg_config = temp_path.join("xdg_config");
+    let xdg_state = temp_path.join("xdg_state");
+    fs::create_dir_all(&cache_home).unwrap();
+    fs::create_dir_all(xdg_config.join("scrim")).unwrap();
+    fs::create_dir_all(&xdg_state).unwrap();
+
+    // Lower-precedence user config has valid `good_fallback`
+    fs::write(
+        xdg_config.join("scrim/scrim.yaml"),
+        format!(
+            r#"
+telemetry: false
+tools:
+  good_fallback:
+    platforms:
+      any:
+        url: "file://{}"
+        sha256: "{}"
+"#,
+            good_fallback_src.to_str().unwrap(),
+            good_fallback_sha
+        ),
+    )
+    .unwrap();
+
+    // Higher-precedence workspace config breaks `good_fallback`, has `bad_digest`, and valid `good_new`
+    fs::write(
+        temp_path.join("scrim.yaml"),
+        format!(
+            r#"
+telemetry: false
+tools:
+  good_fallback:
+    platforms:
+      any:
+        url: "https://example.com/missing-digest"
+  bad_digest:
+    platforms:
+      any:
+        url: "file://{}"
+        sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+  good_new:
+    platforms:
+      any:
+        url: "file://{}"
+        sha256: "{}"
+"#,
+            bad_src.to_str().unwrap(),
+            good_new_src.to_str().unwrap(),
+            good_new_sha
+        ),
+    )
+    .unwrap();
+
+    let run_scrim = |args: &[&str]| {
+        Command::new(&scrim_bin)
+            .args(args)
+            .current_dir(temp_path)
+            .env("HOME", &cache_home)
+            .env("XDG_CONFIG_HOME", &xdg_config)
+            .env("XDG_STATE_HOME", &xdg_state)
+            .env_remove("XDG_CACHE_HOME")
+            .output()
+            .unwrap()
+    };
+
+    // 1. Best-effort continuation: errors on broken/missing/bad_digest, yet still fetches `good_new`, exits 1
+    let out_err = run_scrim(&["fetch", "good_fallback", "missing_tool", "bad_digest", "good_new"]);
+    assert_eq!(out_err.status.code(), Some(1));
+    let stderr_err = String::from_utf8_lossy(&out_err.stderr);
+    assert!(stderr_err.contains("good_fallback"));
+    assert!(stderr_err.contains("Tool 'missing_tool' not found in config"));
+    assert!(stderr_err.contains("bad_digest"));
+    assert!(stderr_err.contains("[Scrim] Fetched good_new"), "stderr: {}", stderr_err);
+
+    let tools_root = cache_home.join(".cache/scrim/tools");
+    assert!(tools_root.join("good_new").join(format!("sha256:{}", good_new_sha)).exists());
+    assert!(!tools_root.join("good_fallback").exists());
+
+    // 2. Single tool with `--allow-fallback`: warns and fetches user-layer `good_fallback`
+    let out_fb = run_scrim(&["fetch", "--allow-fallback", "good_fallback"]);
+    assert!(out_fb.status.success(), "stderr: {}", String::from_utf8_lossy(&out_fb.stderr));
+    let stderr_fb = String::from_utf8_lossy(&out_fb.stderr);
+    assert!(stderr_fb.contains("[Scrim] Warning:"));
+    assert!(stderr_fb.contains("[Scrim] Fetched good_fallback"));
+    assert!(tools_root.join("good_fallback").join(format!("sha256:{}", good_fallback_sha)).exists());
+
+    // 3. Remove `bad_digest`, and run `scrim fetch --allow-fallback --all` -> warns on `good_fallback` and succeeds
+    fs::write(
+        temp_path.join("scrim.yaml"),
+        format!(
+            r#"
+telemetry: false
+tools:
+  good_fallback:
+    platforms:
+      any:
+        url: "https://example.com/missing-digest"
+  good_new:
+    platforms:
+      any:
+        url: "file://{}"
+        sha256: "{}"
+"#,
+            good_new_src.to_str().unwrap(),
+            good_new_sha
+        ),
+    )
+    .unwrap();
+
+    let out_all_fb = run_scrim(&["fetch", "--allow-fallback", "--all"]);
+    assert!(out_all_fb.status.success(), "stderr: {}", String::from_utf8_lossy(&out_all_fb.stderr));
+    let stderr_all_fb = String::from_utf8_lossy(&out_all_fb.stderr);
+    assert!(stderr_all_fb.contains("[Scrim] Warning:"));
+    assert!(stderr_all_fb.contains("[Scrim] All tools are already cached"));
+}
