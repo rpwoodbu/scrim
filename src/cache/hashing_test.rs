@@ -10,7 +10,7 @@ fn test_streaming_sha256_verify_success_and_mismatch() {
     hw.write_all(b"world").unwrap();
     hw.flush().unwrap();
 
-    let expected = format!("{:x}", Sha256::digest(b"hello world"));
+    let expected = hashing::encode_hex(&Sha256::digest(b"hello world"));
     assert!(hw.verify_digest("my_tool", "sha256", &expected).is_ok());
     assert_eq!(sink, b"hello world");
 
@@ -35,7 +35,7 @@ fn test_streaming_sha512_verify_success_and_mismatch() {
     hw.write_all(b"part2").unwrap();
     hw.flush().unwrap();
 
-    let expected = format!("{:x}", Sha512::digest(b"part1-part2"));
+    let expected = hashing::encode_hex(&Sha512::digest(b"part1-part2"));
     assert!(hw.verify_digest("sha512_tool", "sha512", &expected).is_ok());
     assert_eq!(sink, b"part1-part2");
 
@@ -57,4 +57,10 @@ fn test_unsupported_digest_algorithm_rejected() {
     let mut sink: Vec<u8> = Vec::new();
     let err = HashingWriter::new(&mut sink, "md5").err().unwrap();
     assert_eq!(err, "Unsupported digest algorithm: md5");
+}
+
+#[test]
+fn test_encode_hex() {
+    assert_eq!(hashing::encode_hex(&[]), "");
+    assert_eq!(hashing::encode_hex(&[0x00, 0x0a, 0x1f, 0xff]), "000a1fff");
 }

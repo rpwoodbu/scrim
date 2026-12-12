@@ -75,6 +75,9 @@ fn test_cache_file_name_for_path() {
 
     assert!(name1.ends_with(".bin"));
     assert_eq!(name1.len(), 64 + 4);
+    assert!(name1[..64]
+        .bytes()
+        .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
     assert_eq!(name1, cache_file_name_for_path(p1)); // deterministic
     assert_ne!(name1, name2);
 }

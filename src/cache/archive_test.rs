@@ -316,7 +316,8 @@ fn test_extract_zip_success() {
         let options = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Stored)
             .unix_permissions(0o644);
-        zip.start_file("bin/", options.clone()).unwrap();
+        zip.add_directory("bin/", zip::write::SimpleFileOptions::default())
+            .unwrap();
         zip.start_file("bin/myzipbin", options).unwrap();
         zip.write_all(b"#!/bin/sh\necho zip\n").unwrap();
         zip.finish().unwrap();

@@ -4,6 +4,18 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest, Sha256, Sha512};
 use tempfile::tempdir;
 
+fn sha256_bytes(bytes: &[u8]) -> String {
+    hashing::encode_hex(&Sha256::digest(bytes))
+}
+
+fn sha256_file(path: &Path) -> String {
+    sha256_bytes(&fs::read(path).unwrap())
+}
+
+fn sha512_file(path: &Path) -> String {
+    hashing::encode_hex(&Sha512::digest(fs::read(path).unwrap()))
+}
+
 #[test]
 fn test_tool_cache_dir() {
     let base = Path::new("/home/user/.cache/scrim");
@@ -57,10 +69,7 @@ fn test_fetch_tool_success() {
     let mock_src = temp_path.join("mock_src");
     fs::write(&mock_src, "echo 'hello'").unwrap();
 
-    let mut file = fs::File::open(&mock_src).unwrap();
-    let mut hasher = Sha256::new();
-    std::io::copy(&mut file, &mut hasher).unwrap();
-    let sha256 = format!("{:x}", hasher.finalize());
+    let sha256 = sha256_file(&mock_src);
 
     let fake_home = temp_path.join("fake_home");
     let base_cache = fake_home.join(".cache/scrim");
@@ -95,10 +104,7 @@ fn test_fetch_tool_sha_mismatch() {
     let mock_src = temp_path.join("mock_src");
     fs::write(&mock_src, "echo 'hello'").unwrap();
 
-    let mut file = fs::File::open(&mock_src).unwrap();
-    let mut hasher = Sha256::new();
-    std::io::copy(&mut file, &mut hasher).unwrap();
-    let actual_sha256 = format!("{:x}", hasher.finalize());
+    let actual_sha256 = sha256_file(&mock_src);
 
     let fake_home = temp_path.join("fake_home");
     let base_cache = fake_home.join(".cache/scrim");
@@ -121,10 +127,7 @@ fn test_fetch_tool_sha512_success_and_mismatch() {
     let mock_src = temp_path.join("mock_src_sha512");
     fs::write(&mock_src, "echo 'hello sha512'").unwrap();
 
-    let mut file = fs::File::open(&mock_src).unwrap();
-    let mut hasher = Sha512::new();
-    std::io::copy(&mut file, &mut hasher).unwrap();
-    let sha512 = format!("{:x}", hasher.finalize());
+    let sha512 = sha512_file(&mock_src);
 
     let fake_home = temp_path.join("fake_home");
     let base_cache = fake_home.join(".cache/scrim");
@@ -222,10 +225,7 @@ fn test_fetch_tool_tar_gz_success() {
     builder.append_dir_all(".", &mock_src_dir).unwrap();
     builder.into_inner().unwrap().finish().unwrap();
 
-    let mut file = fs::File::open(&tar_gz_path).unwrap();
-    let mut hasher = Sha256::new();
-    std::io::copy(&mut file, &mut hasher).unwrap();
-    let sha256 = format!("{:x}", hasher.finalize());
+    let sha256 = sha256_file(&tar_gz_path);
 
     let fake_home = temp_path.join("fake_home");
     let base_cache = fake_home.join(".cache/scrim");
@@ -273,9 +273,7 @@ fn test_fetch_tool_http_streaming_success() {
     let temp_path = temp.path();
 
     let content = b"echo 'hello from http server'";
-    let mut hasher = Sha256::new();
-    hasher.update(content);
-    let sha256 = format!("{:x}", hasher.finalize());
+    let sha256 = sha256_bytes(content);
 
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -311,9 +309,7 @@ fn test_fetch_tool_http_ipv6_streaming_success() {
     let temp_path = temp.path();
 
     let content = b"echo 'hello from ipv6 http server'";
-    let mut hasher = Sha256::new();
-    hasher.update(content);
-    let sha256 = format!("{:x}", hasher.finalize());
+    let sha256 = sha256_bytes(content);
 
     let listener = match std::net::TcpListener::bind("[::1]:0") {
         Ok(l) => l,
@@ -436,7 +432,7 @@ fn test_fetch_tool_url_updated_hash_mismatch_facilitates_update() {
     // 1. Initial cached version (v1)
     let old_src = temp_path.join("v1_tool");
     fs::write(&old_src, b"version 1 binary").unwrap();
-    let old_sha256 = format!("{:x}", Sha256::digest(b"version 1 binary"));
+    let old_sha256 = sha256_bytes(b"version 1 binary");
     let old_url = format!("file://{}", old_src.to_str().unwrap());
 
     let res_v1 = fetch_tool("my_tool", "my_tool", &old_url, "sha256", &old_sha256, None, &base_cache);
@@ -445,7 +441,7 @@ fn test_fetch_tool_url_updated_hash_mismatch_facilitates_update() {
     // 2. User updates URL to v2 but leaves sha256 as old_sha256
     let new_src = temp_path.join("v2_tool");
     fs::write(&new_src, b"version 2 binary with different content").unwrap();
-    let new_sha256 = format!("{:x}", Sha256::digest(b"version 2 binary with different content"));
+    let new_sha256 = sha256_bytes(b"version 2 binary with different content");
     let new_url = format!("file://{}", new_src.to_str().unwrap());
 
     let res_v2 = fetch_tool("my_tool", "my_tool", &new_url, "sha256", &old_sha256, None, &base_cache);
@@ -464,7 +460,7 @@ fn test_fetch_tool_multiple_urls_for_same_hash() {
     let base_cache = fake_home.join(".cache/scrim");
 
     let content = b"identical tool payload";
-    let sha256 = format!("{:x}", Sha256::digest(content));
+    let sha256 = sha256_bytes(content);
 
     let src1 = temp_path.join("src1");
     fs::write(&src1, content).unwrap();
@@ -516,10 +512,7 @@ fn test_fetch_tool_template_shares_cache_dir_without_redownload() {
     builder.append_dir_all(".", &mock_src_dir).unwrap();
     builder.into_inner().unwrap().finish().unwrap();
 
-    let mut file = fs::File::open(&tar_gz_path).unwrap();
-    let mut hasher = Sha256::new();
-    std::io::copy(&mut file, &mut hasher).unwrap();
-    let sha256 = format!("{:x}", hasher.finalize());
+    let sha256 = sha256_file(&tar_gz_path);
 
     let fake_home = temp_path.join("fake_home");
     let base_cache = fake_home.join(".cache/scrim");
@@ -544,7 +537,7 @@ fn test_fetch_tool_distinct_tools_same_payload_use_separate_dirs() {
 
     let mock_src = temp_path.join("shared_payload");
     fs::write(&mock_src, "#!/bin/sh\necho ok\n").unwrap();
-    let sha256 = format!("{:x}", Sha256::digest(fs::read(&mock_src).unwrap()));
+    let sha256 = sha256_file(&mock_src);
     let file_url = format!("file://{}", mock_src.to_str().unwrap());
 
     let base_cache = temp_path.join("fake_home/.cache/scrim");
@@ -585,7 +578,7 @@ fn test_fetch_tool_with_status_reports_fetched_then_cache_hit() {
 
     let mock_src = temp_path.join("status_src");
     fs::write(&mock_src, "#!/bin/sh\necho ok\n").unwrap();
-    let sha256 = format!("{:x}", Sha256::digest(fs::read(&mock_src).unwrap()));
+    let sha256 = sha256_file(&mock_src);
     let file_url = format!("file://{}", mock_src.to_str().unwrap());
     let base_cache = temp_path.join("fake_home/.cache/scrim");
 
@@ -628,7 +621,7 @@ fn test_fetch_tool_with_status_refreshes_stale_url_mtime_when_url_present() {
 
     let mock_src = temp_path.join("stale_url_src");
     fs::write(&mock_src, "#!/bin/sh\necho ok\n").unwrap();
-    let sha256 = format!("{:x}", Sha256::digest(fs::read(&mock_src).unwrap()));
+    let sha256 = sha256_file(&mock_src);
     let file_url = format!("file://{}", mock_src.to_str().unwrap());
     let base_cache = temp_path.join("fake_home/.cache/scrim");
 

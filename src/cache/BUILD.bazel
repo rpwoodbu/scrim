@@ -47,6 +47,7 @@ rust_test(
     edition = "2021",
     deps = [
         ":fetcher",
+        ":hashing",
         "@crates//:flate2",
         "@crates//:sha2",
         "@crates//:tar",

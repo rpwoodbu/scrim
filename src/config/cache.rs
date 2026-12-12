@@ -10,6 +10,16 @@ use sha2::{Digest, Sha256};
 pub const CACHE_MAGIC: &[u8; 4] = b"SCMC";
 pub const CACHE_SCHEMA_VERSION: u32 = 1;
 
+fn encode_hex(bytes: &[u8]) -> String {
+    const HEX_CHARS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX_CHARS[(b >> 4) as usize] as char);
+        out.push(HEX_CHARS[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
 pub fn clean_commit_hash(commit: Option<&str>) -> Option<String> {
     commit
         .map(str::trim)
@@ -21,7 +31,7 @@ pub fn cache_file_name_for_path(canonical_path: &Path) -> String {
     let mut hasher = Sha256::new();
     hasher.update(canonical_path.as_os_str().as_bytes());
     let hash = hasher.finalize();
-    format!("{:x}.bin", hash)
+    format!("{}.bin", encode_hex(&hash))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

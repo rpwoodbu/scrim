@@ -1,6 +1,16 @@
 use sha2::{Digest, Sha256, Sha512};
 use std::io::{self, Write};
 
+pub fn encode_hex(bytes: &[u8]) -> String {
+    const HEX_CHARS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX_CHARS[(b >> 4) as usize] as char);
+        out.push(HEX_CHARS[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
 pub enum HasherInstance {
     Sha256(Sha256),
     Sha512(Sha512),
@@ -24,8 +34,8 @@ impl HasherInstance {
 
     pub fn finalize_hex(self) -> String {
         match self {
-            HasherInstance::Sha256(h) => format!("{:x}", h.finalize()),
-            HasherInstance::Sha512(h) => format!("{:x}", h.finalize()),
+            HasherInstance::Sha256(h) => encode_hex(&h.finalize()),
+            HasherInstance::Sha512(h) => encode_hex(&h.finalize()),
         }
     }
 }
