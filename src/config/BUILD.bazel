@@ -78,3 +78,27 @@ rust_test(
     name = "platform_test",
     crate = ":platform",
 )
+
+rust_library(
+    name = "trust",
+    srcs = ["trust.rs"],
+    crate_root = "trust.rs",
+    edition = "2021",
+    visibility = ["//src/config:__pkg__"],
+    deps = [
+        "@crates//:globset",
+        "@crates//:serde",
+        "@crates//:serde_with",
+    ],
+)
+
+rust_test(
+    name = "trust_test",
+    srcs = ["trust_test.rs"],
+    edition = "2021",
+    deps = [
+        ":trust",
+        "@crates//:globset",
+        "@crates//:serde_yaml",
+    ],
+)
