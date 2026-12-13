@@ -113,6 +113,10 @@ crate.spec(
     package = "humantime",
     version = "2",
 )
+crate.spec(
+    package = "globset",
+    version = "0.4",
+)
 crate.from_specs()
 use_repo(crate, "crates")
 
