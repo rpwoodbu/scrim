@@ -8,7 +8,43 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub const CACHE_MAGIC: &[u8; 4] = b"SCMC";
-pub const CACHE_SCHEMA_VERSION: u32 = 1;
+pub const CACHE_SCHEMA_VERSION: u32 = 2;
+
+/// Configuration layer category recorded in cache keys and headers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum CachedConfigLayer {
+    System,
+    User,
+    Workspace,
+}
+
+impl CachedConfigLayer {
+    fn cache_tag(self) -> u8 {
+        match self {
+            CachedConfigLayer::System => 0x01,
+            CachedConfigLayer::User => 0x02,
+            CachedConfigLayer::Workspace => 0x03,
+        }
+    }
+}
+
+/// Cacheable trust mode recorded in cache keys and headers.
+///
+/// Excludes `Untrusted` by construction so untrusted configuration files cannot be cached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum CachedTrustMode {
+    Full,
+    Tools,
+}
+
+impl CachedTrustMode {
+    fn cache_tag(self) -> u8 {
+        match self {
+            CachedTrustMode::Full => 0x01,
+            CachedTrustMode::Tools => 0x02,
+        }
+    }
+}
 
 fn encode_hex(bytes: &[u8]) -> String {
     const HEX_CHARS: &[u8; 16] = b"0123456789abcdef";
@@ -27,9 +63,15 @@ pub fn clean_commit_hash(commit: Option<&str>) -> Option<String> {
         .map(String::from)
 }
 
-pub fn cache_file_name_for_path(canonical_path: &Path) -> String {
+/// Computes the cache filename for a `(canonical_path, layer, trust_mode)` tuple.
+pub fn cache_file_name_for_key(
+    canonical_path: &Path,
+    layer: CachedConfigLayer,
+    trust_mode: CachedTrustMode,
+) -> String {
     let mut hasher = Sha256::new();
     hasher.update(canonical_path.as_os_str().as_bytes());
+    hasher.update([0u8, layer.cache_tag(), trust_mode.cache_tag()]);
     let hash = hasher.finalize();
     format!("{}.bin", encode_hex(&hash))
 }
@@ -78,8 +120,28 @@ pub struct CachedToolConfig {
     pub desugar_error: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CachedTrustRuleMode {
+    Full,
+    Tools,
+    Untrusted,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CachedTrustRule {
+    pub mode: CachedTrustRuleMode,
+    pub path: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct CachedTrustConfig {
+    pub user: Vec<CachedTrustRule>,
+    pub workspace: Vec<CachedTrustRule>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct CachedFileConfig {
+    pub trust: CachedTrustConfig,
     pub telemetry: CachedTelemetryConfig,
     pub imports: Vec<CachedImportEntry>,
     pub tools: BTreeMap<String, CachedToolConfig>,
@@ -92,6 +154,8 @@ pub struct CacheHeader {
     pub schema_version: u32,
     pub scrim_version: String,
     pub commit_hash: Option<String>,
+    pub layer: CachedConfigLayer,
+    pub trust_mode: CachedTrustMode,
     pub source_mtime_secs: u64,
     pub source_mtime_nanos: u32,
     pub source_size: u64,
@@ -100,6 +164,8 @@ pub struct CacheHeader {
 #[derive(Debug, Clone)]
 pub struct PendingCacheWrite {
     pub cache_file_path: PathBuf,
+    pub layer: CachedConfigLayer,
+    pub trust_mode: CachedTrustMode,
     pub source_mtime_secs: u64,
     pub source_mtime_nanos: u32,
     pub source_size: u64,
@@ -118,6 +184,8 @@ impl PendingCacheWrite {
             schema_version: CACHE_SCHEMA_VERSION,
             scrim_version: version::VERSION.to_string(),
             commit_hash: self.commit_hash.clone(),
+            layer: self.layer,
+            trust_mode: self.trust_mode,
             source_mtime_secs: self.source_mtime_secs,
             source_mtime_nanos: self.source_mtime_nanos,
             source_size: self.source_size,
@@ -175,6 +243,8 @@ pub fn try_read_cache(
     source_mtime_nanos: u32,
     source_size: u64,
     current_commit: Option<&str>,
+    expected_layer: CachedConfigLayer,
+    expected_trust_mode: CachedTrustMode,
 ) -> Option<CachedFileConfig> {
     let bytes = fs::read(cache_file_path).ok()?;
     let limit = bytes.len() as u64;
@@ -196,6 +266,9 @@ pub fn try_read_cache(
         }
         let clean_current = clean_commit_hash(current_commit);
         if header.commit_hash != clean_current {
+            return None;
+        }
+        if header.layer != expected_layer || header.trust_mode != expected_trust_mode {
             return None;
         }
         if header.source_mtime_secs != source_mtime_secs

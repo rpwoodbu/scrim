@@ -927,6 +927,8 @@ pub fn load_config_internal(
         let mut import_stack = Vec::new();
         let c = read_config_internal(
             system_config_path,
+            CachedConfigLayer::System,
+            CachedTrustMode::Full,
             &mut import_stack,
             cache_dir,
             commit_hash,
@@ -943,6 +945,8 @@ pub fn load_config_internal(
         let mut import_stack = Vec::new();
         let c = read_config_internal(
             &user_config_path,
+            CachedConfigLayer::User,
+            CachedTrustMode::Full,
             &mut import_stack,
             cache_dir,
             commit_hash,
@@ -977,6 +981,8 @@ pub fn load_config_internal(
         let mut import_stack = Vec::new();
         let c = read_config_internal(
             &path,
+            CachedConfigLayer::Workspace,
+            CachedTrustMode::Full,
             &mut import_stack,
             cache_dir,
             commit_hash,
@@ -991,7 +997,15 @@ pub fn load_config_internal(
 pub fn read_config(path: &Path) -> Result<Config, Box<dyn std::error::Error>> {
     let mut import_stack = Vec::new();
     let mut pending = Vec::new();
-    let config = read_config_internal(path, &mut import_stack, None, None, &mut pending)?;
+    let config = read_config_internal(
+        path,
+        CachedConfigLayer::Workspace,
+        CachedTrustMode::Full,
+        &mut import_stack,
+        None,
+        None,
+        &mut pending,
+    )?;
     for write in pending {
         write.persist();
     }
@@ -1005,12 +1019,22 @@ pub fn read_config_with_cache(
 ) -> Result<(Config, Vec<PendingCacheWrite>), Box<dyn std::error::Error>> {
     let mut import_stack = Vec::new();
     let mut pending = Vec::new();
-    let config = read_config_internal(path, &mut import_stack, cache_dir, commit_hash, &mut pending)?;
+    let config = read_config_internal(
+        path,
+        CachedConfigLayer::Workspace,
+        CachedTrustMode::Full,
+        &mut import_stack,
+        cache_dir,
+        commit_hash,
+        &mut pending,
+    )?;
     Ok((config, pending))
 }
 
 fn read_config_internal(
     path: &Path,
+    layer: CachedConfigLayer,
+    trust_mode: CachedTrustMode,
     import_stack: &mut Vec<PathBuf>,
     cache_dir: Option<&Path>,
     commit_hash: Option<&str>,
@@ -1046,7 +1070,7 @@ fn read_config_internal(
     let mut cache_file_opt: Option<PathBuf> = None;
 
     if let Some(c_dir) = cache_dir {
-        let cache_file = c_dir.join(cache_file_name_for_path(&canonical));
+        let cache_file = c_dir.join(cache_file_name_for_key(&canonical, layer, trust_mode));
         cache_file_opt = Some(cache_file.clone());
 
         if let Ok(meta) = std::fs::metadata(&canonical) {
@@ -1055,7 +1079,15 @@ fn read_config_internal(
             let size = meta.len();
             source_stat_opt = Some((mtime_secs, mtime_nanos, size));
 
-            if let Some(cached_file) = try_read_cache(&cache_file, mtime_secs, mtime_nanos, size, commit_hash) {
+            if let Some(cached_file) = try_read_cache(
+                &cache_file,
+                mtime_secs,
+                mtime_nanos,
+                size,
+                commit_hash,
+                layer,
+                trust_mode,
+            ) {
                 for w in &cached_file.warnings {
                     scrim_warn!("{}", w);
                 }
@@ -1107,6 +1139,8 @@ fn read_config_internal(
                 let cached_dto = CachedFileConfig::from(&p);
                 pending_writes.push(PendingCacheWrite {
                     cache_file_path: cache_file,
+                    layer,
+                    trust_mode,
                     source_mtime_secs: mtime_secs,
                     source_mtime_nanos: mtime_nanos,
                     source_size: size,
@@ -1145,6 +1179,8 @@ fn read_config_internal(
 
         let imported = read_config_internal(
             &target_path,
+            layer,
+            trust_mode,
             import_stack,
             cache_dir,
             commit_hash,
@@ -1228,6 +1264,7 @@ pub fn resolve_default_telemetry_log_path(
 impl From<&Config> for CachedFileConfig {
     fn from(cfg: &Config) -> Self {
         Self {
+            trust: CachedTrustConfig::default(),
             telemetry: CachedTelemetryConfig {
                 file: cfg
                     .telemetry

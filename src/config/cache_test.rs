@@ -5,10 +5,11 @@ use bincode::Options;
 use tempfile::tempdir;
 
 use cache::{
-    atomic_write_cache_file, cache_file_name_for_path, clean_commit_hash, try_read_cache,
-    CacheHeader, CachedFileConfig, CachedImportEntry, CachedImportPrecedence,
-    CachedPlatformToolConfig, CachedTelemetryConfig, CachedToolConfig, PendingCacheWrite,
-    CACHE_MAGIC, CACHE_SCHEMA_VERSION,
+    atomic_write_cache_file, cache_file_name_for_key, clean_commit_hash, try_read_cache,
+    CacheHeader, CachedConfigLayer, CachedFileConfig, CachedImportEntry, CachedImportPrecedence,
+    CachedPlatformToolConfig, CachedTelemetryConfig, CachedToolConfig, CachedTrustConfig,
+    CachedTrustMode, CachedTrustRule, CachedTrustRuleMode, PendingCacheWrite, CACHE_MAGIC,
+    CACHE_SCHEMA_VERSION,
 };
 use version::VERSION;
 
@@ -41,6 +42,22 @@ fn make_sample_cached_config() -> CachedFileConfig {
     );
 
     CachedFileConfig {
+        trust: CachedTrustConfig {
+            user: vec![CachedTrustRule {
+                mode: CachedTrustRuleMode::Full,
+                path: None,
+            }],
+            workspace: vec![
+                CachedTrustRule {
+                    mode: CachedTrustRuleMode::Tools,
+                    path: Some("~/work/**".to_string()),
+                },
+                CachedTrustRule {
+                    mode: CachedTrustRuleMode::Untrusted,
+                    path: Some("~/work/vendor/**".to_string()),
+                },
+            ],
+        },
         telemetry: CachedTelemetryConfig::default(),
         imports: vec![CachedImportEntry {
             path: "sub.yaml".to_string(),
@@ -66,20 +83,46 @@ fn test_clean_commit_hash() {
 }
 
 #[test]
-fn test_cache_file_name_for_path() {
+fn test_cache_file_name_for_key() {
     let p1 = Path::new("/etc/scrim/scrim.yaml");
     let p2 = Path::new("/home/user/.config/scrim/scrim.yaml");
 
-    let name1 = cache_file_name_for_path(p1);
-    let name2 = cache_file_name_for_path(p2);
+    let name_sys_full =
+        cache_file_name_for_key(p1, CachedConfigLayer::System, CachedTrustMode::Full);
+    let name_user_full =
+        cache_file_name_for_key(p1, CachedConfigLayer::User, CachedTrustMode::Full);
+    let name_ws_full =
+        cache_file_name_for_key(p1, CachedConfigLayer::Workspace, CachedTrustMode::Full);
+    let name_ws_tools =
+        cache_file_name_for_key(p1, CachedConfigLayer::Workspace, CachedTrustMode::Tools);
+    let name_p2 =
+        cache_file_name_for_key(p2, CachedConfigLayer::Workspace, CachedTrustMode::Full);
 
-    assert!(name1.ends_with(".bin"));
-    assert_eq!(name1.len(), 64 + 4);
-    assert!(name1[..64]
+    assert!(name_sys_full.ends_with(".bin"));
+    assert_eq!(name_sys_full.len(), 64 + 4);
+    assert!(name_sys_full[..64]
         .bytes()
         .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
-    assert_eq!(name1, cache_file_name_for_path(p1)); // deterministic
-    assert_ne!(name1, name2);
+
+    // Deterministic for same key
+    assert_eq!(
+        name_sys_full,
+        cache_file_name_for_key(p1, CachedConfigLayer::System, CachedTrustMode::Full)
+    );
+
+    // Distinct across path, layer, and trust mode
+    let all = [
+        &name_sys_full,
+        &name_user_full,
+        &name_ws_full,
+        &name_ws_tools,
+        &name_p2,
+    ];
+    for i in 0..all.len() {
+        for j in (i + 1)..all.len() {
+            assert_ne!(all[i], all[j], "Expected distinct keys at ({}, {})", i, j);
+        }
+    }
 }
 
 #[test]
@@ -90,6 +133,8 @@ fn test_header_validation_and_roundtrip() {
     let sample = make_sample_cached_config();
     let pending = PendingCacheWrite {
         cache_file_path: cache_file.clone(),
+        layer: CachedConfigLayer::Workspace,
+        trust_mode: CachedTrustMode::Tools,
         source_mtime_secs: 1234567890,
         source_mtime_nanos: 456789,
         source_size: 1024,
@@ -100,9 +145,73 @@ fn test_header_validation_and_roundtrip() {
 
     assert!(cache_file.exists());
 
-    // Valid read matches exact parameters
-    let read = try_read_cache(&cache_file, 1234567890, 456789, 1024, Some("commit_123"));
+    // Valid read matches exact parameters (including trust rules with raw unexpanded '~' paths)
+    let read = try_read_cache(
+        &cache_file,
+        1234567890,
+        456789,
+        1024,
+        Some("commit_123"),
+        CachedConfigLayer::Workspace,
+        CachedTrustMode::Tools,
+    );
     assert_eq!(read, Some(sample));
+}
+
+#[test]
+fn test_try_read_cache_layer_and_trust_mode_mismatch() {
+    let temp = tempdir().unwrap();
+    let cache_file = temp.path().join("layer_trust_mismatch.bin");
+
+    let sample = make_sample_cached_config();
+    let pending = PendingCacheWrite {
+        cache_file_path: cache_file.clone(),
+        layer: CachedConfigLayer::User,
+        trust_mode: CachedTrustMode::Full,
+        source_mtime_secs: 100,
+        source_mtime_nanos: 200,
+        source_size: 300,
+        cached_config: sample.clone(),
+        commit_hash: None,
+    };
+    pending.persist();
+
+    assert_eq!(
+        try_read_cache(
+            &cache_file,
+            100,
+            200,
+            300,
+            None,
+            CachedConfigLayer::User,
+            CachedTrustMode::Full,
+        ),
+        Some(sample)
+    );
+    assert_eq!(
+        try_read_cache(
+            &cache_file,
+            100,
+            200,
+            300,
+            None,
+            CachedConfigLayer::Workspace,
+            CachedTrustMode::Full,
+        ),
+        None
+    );
+    assert_eq!(
+        try_read_cache(
+            &cache_file,
+            100,
+            200,
+            300,
+            None,
+            CachedConfigLayer::User,
+            CachedTrustMode::Tools,
+        ),
+        None
+    );
 }
 
 #[test]
@@ -115,6 +224,8 @@ fn test_try_read_cache_magic_mismatch() {
         schema_version: CACHE_SCHEMA_VERSION,
         scrim_version: VERSION.to_string(),
         commit_hash: Some("c1".to_string()),
+        layer: CachedConfigLayer::Workspace,
+        trust_mode: CachedTrustMode::Full,
         source_mtime_secs: 100,
         source_mtime_nanos: 200,
         source_size: 300,
@@ -127,7 +238,15 @@ fn test_try_read_cache_magic_mismatch() {
         .unwrap();
     fs::write(&cache_file, &bytes).unwrap();
 
-    let res = try_read_cache(&cache_file, 100, 200, 300, Some("c1"));
+    let res = try_read_cache(
+        &cache_file,
+        100,
+        200,
+        300,
+        Some("c1"),
+        CachedConfigLayer::Workspace,
+        CachedTrustMode::Full,
+    );
     assert_eq!(res, None);
 }
 
@@ -141,6 +260,8 @@ fn test_try_read_cache_schema_version_mismatch() {
         schema_version: CACHE_SCHEMA_VERSION + 99,
         scrim_version: VERSION.to_string(),
         commit_hash: Some("c1".to_string()),
+        layer: CachedConfigLayer::Workspace,
+        trust_mode: CachedTrustMode::Full,
         source_mtime_secs: 100,
         source_mtime_nanos: 200,
         source_size: 300,
@@ -153,7 +274,15 @@ fn test_try_read_cache_schema_version_mismatch() {
         .unwrap();
     fs::write(&cache_file, &bytes).unwrap();
 
-    let res = try_read_cache(&cache_file, 100, 200, 300, Some("c1"));
+    let res = try_read_cache(
+        &cache_file,
+        100,
+        200,
+        300,
+        Some("c1"),
+        CachedConfigLayer::Workspace,
+        CachedTrustMode::Full,
+    );
     assert_eq!(res, None);
 }
 
@@ -167,6 +296,8 @@ fn test_try_read_cache_scrim_version_mismatch() {
         schema_version: CACHE_SCHEMA_VERSION,
         scrim_version: "99.99.99".to_string(),
         commit_hash: Some("c1".to_string()),
+        layer: CachedConfigLayer::Workspace,
+        trust_mode: CachedTrustMode::Full,
         source_mtime_secs: 100,
         source_mtime_nanos: 200,
         source_size: 300,
@@ -179,7 +310,15 @@ fn test_try_read_cache_scrim_version_mismatch() {
         .unwrap();
     fs::write(&cache_file, &bytes).unwrap();
 
-    let res = try_read_cache(&cache_file, 100, 200, 300, Some("c1"));
+    let res = try_read_cache(
+        &cache_file,
+        100,
+        200,
+        300,
+        Some("c1"),
+        CachedConfigLayer::Workspace,
+        CachedTrustMode::Full,
+    );
     assert_eq!(res, None);
 }
 
@@ -190,6 +329,8 @@ fn test_try_read_cache_commit_hash_mismatch() {
 
     let pending = PendingCacheWrite {
         cache_file_path: cache_file.clone(),
+        layer: CachedConfigLayer::Workspace,
+        trust_mode: CachedTrustMode::Full,
         source_mtime_secs: 100,
         source_mtime_nanos: 200,
         source_size: 300,
@@ -199,16 +340,44 @@ fn test_try_read_cache_commit_hash_mismatch() {
     pending.persist();
 
     // Matching commit
-    assert!(try_read_cache(&cache_file, 100, 200, 300, Some("commit_original")).is_some());
+    assert!(try_read_cache(
+        &cache_file,
+        100,
+        200,
+        300,
+        Some("commit_original"),
+        CachedConfigLayer::Workspace,
+        CachedTrustMode::Full,
+    )
+    .is_some());
 
     // Mismatched commit
     assert_eq!(
-        try_read_cache(&cache_file, 100, 200, 300, Some("commit_modified")),
+        try_read_cache(
+            &cache_file,
+            100,
+            200,
+            300,
+            Some("commit_modified"),
+            CachedConfigLayer::Workspace,
+            CachedTrustMode::Full,
+        ),
         None
     );
 
     // Unstamped / None
-    assert_eq!(try_read_cache(&cache_file, 100, 200, 300, None), None);
+    assert_eq!(
+        try_read_cache(
+            &cache_file,
+            100,
+            200,
+            300,
+            None,
+            CachedConfigLayer::Workspace,
+            CachedTrustMode::Full,
+        ),
+        None
+    );
 }
 
 #[test]
@@ -218,6 +387,8 @@ fn test_try_read_cache_stat_mismatch() {
 
     let pending = PendingCacheWrite {
         cache_file_path: cache_file.clone(),
+        layer: CachedConfigLayer::Workspace,
+        trust_mode: CachedTrustMode::Full,
         source_mtime_secs: 100,
         source_mtime_nanos: 200,
         source_size: 300,
@@ -227,16 +398,58 @@ fn test_try_read_cache_stat_mismatch() {
     pending.persist();
 
     // mtime secs mismatch
-    assert_eq!(try_read_cache(&cache_file, 101, 200, 300, None), None);
+    assert_eq!(
+        try_read_cache(
+            &cache_file,
+            101,
+            200,
+            300,
+            None,
+            CachedConfigLayer::Workspace,
+            CachedTrustMode::Full,
+        ),
+        None
+    );
 
     // mtime nanos mismatch
-    assert_eq!(try_read_cache(&cache_file, 100, 201, 300, None), None);
+    assert_eq!(
+        try_read_cache(
+            &cache_file,
+            100,
+            201,
+            300,
+            None,
+            CachedConfigLayer::Workspace,
+            CachedTrustMode::Full,
+        ),
+        None
+    );
 
     // size mismatch
-    assert_eq!(try_read_cache(&cache_file, 100, 200, 301, None), None);
+    assert_eq!(
+        try_read_cache(
+            &cache_file,
+            100,
+            200,
+            301,
+            None,
+            CachedConfigLayer::Workspace,
+            CachedTrustMode::Full,
+        ),
+        None
+    );
 
     // all match
-    assert!(try_read_cache(&cache_file, 100, 200, 300, None).is_some());
+    assert!(try_read_cache(
+        &cache_file,
+        100,
+        200,
+        300,
+        None,
+        CachedConfigLayer::Workspace,
+        CachedTrustMode::Full,
+    )
+    .is_some());
 }
 
 #[test]
@@ -246,15 +459,45 @@ fn test_try_read_cache_corrupted_data_and_memory_limit() {
 
     // Random non-bincode bytes
     fs::write(&cache_file, b"arbitrary corrupted non-bincode payload").unwrap();
-    assert_eq!(try_read_cache(&cache_file, 100, 200, 300, None), None);
+    assert_eq!(
+        try_read_cache(
+            &cache_file,
+            100,
+            200,
+            300,
+            None,
+            CachedConfigLayer::Workspace,
+            CachedTrustMode::Full,
+        ),
+        None
+    );
 
     // Truncated file (e.g. 2 bytes)
     fs::write(&cache_file, b"SC").unwrap();
-    assert_eq!(try_read_cache(&cache_file, 100, 200, 300, None), None);
+    assert_eq!(
+        try_read_cache(
+            &cache_file,
+            100,
+            200,
+            300,
+            None,
+            CachedConfigLayer::Workspace,
+            CachedTrustMode::Full,
+        ),
+        None
+    );
 
     // Non-existent file
     assert_eq!(
-        try_read_cache(&temp.path().join("non_existent.bin"), 100, 200, 300, None),
+        try_read_cache(
+            &temp.path().join("non_existent.bin"),
+            100,
+            200,
+            300,
+            None,
+            CachedConfigLayer::Workspace,
+            CachedTrustMode::Full,
+        ),
         None
     );
 
@@ -265,6 +508,8 @@ fn test_try_read_cache_corrupted_data_and_memory_limit() {
         schema_version: CACHE_SCHEMA_VERSION,
         scrim_version: VERSION.to_string(),
         commit_hash: None,
+        layer: CachedConfigLayer::Workspace,
+        trust_mode: CachedTrustMode::Full,
         source_mtime_secs: 100,
         source_mtime_nanos: 200,
         source_size: 300,
@@ -274,7 +519,18 @@ fn test_try_read_cache_corrupted_data_and_memory_limit() {
     bincode_opts.serialize_into(&mut bytes, &header).unwrap();
     bytes.extend_from_slice(&u64::MAX.to_le_bytes());
     fs::write(&cache_file, &bytes).unwrap();
-    assert_eq!(try_read_cache(&cache_file, 100, 200, 300, None), None);
+    assert_eq!(
+        try_read_cache(
+            &cache_file,
+            100,
+            200,
+            300,
+            None,
+            CachedConfigLayer::Workspace,
+            CachedTrustMode::Full,
+        ),
+        None
+    );
 }
 
 #[test]

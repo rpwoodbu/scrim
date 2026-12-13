@@ -2132,3 +2132,67 @@ fn test_system_layer_precedence_and_layer_deduplication() {
     .unwrap();
     assert_eq!(pending_at_user.len(), 2);
 }
+
+#[test]
+fn test_config_caching_distinct_keys_across_layers_for_shared_import() {
+    let root = tempdir().unwrap();
+    let cache_dir = tempdir().unwrap();
+    let empty_work = root.path().join("empty_work");
+    fs::create_dir_all(&empty_work).unwrap();
+    fs::create_dir_all(root.path().join(".git")).unwrap();
+
+    let shared_import = root.path().join("shared.yaml");
+    fs::write(
+        &shared_import,
+        "tools:\n  shared_tool:\n    platforms:\n      any:\n        system_path: /bin/shared\n",
+    )
+    .unwrap();
+
+    let sys_path = root.path().join("etc/scrim/scrim.yaml");
+    fs::create_dir_all(sys_path.parent().unwrap()).unwrap();
+    fs::write(
+        &sys_path,
+        format!("imports:\n  - {}\n", shared_import.display()),
+    )
+    .unwrap();
+
+    let xdg_dir = root.path().join("xdg");
+    let user_path = xdg_dir.join("scrim/scrim.yaml");
+    fs::create_dir_all(user_path.parent().unwrap()).unwrap();
+    fs::write(
+        &user_path,
+        format!("imports:\n  - {}\n", shared_import.display()),
+    )
+    .unwrap();
+
+    let (cfg1, pending1) = load_config_with_cache_and_system_path(
+        &empty_work,
+        Some(root.path()),
+        Some(&xdg_dir),
+        Some(cache_dir.path()),
+        None,
+        &sys_path,
+    )
+    .unwrap();
+    assert!(cfg1.tools.contains_key("shared_tool"));
+    // sys + shared(System) + user + shared(User) => 4 distinct cache entries
+    assert_eq!(pending1.len(), 4);
+    assert_ne!(pending1[0].cache_file_path, pending1[2].cache_file_path);
+    assert_ne!(pending1[1].cache_file_path, pending1[3].cache_file_path);
+    for write in pending1 {
+        write.persist();
+    }
+
+    // Second load hits all 4 distinct cache entries without thrashing
+    let (cfg2, pending2) = load_config_with_cache_and_system_path(
+        &empty_work,
+        Some(root.path()),
+        Some(&xdg_dir),
+        Some(cache_dir.path()),
+        None,
+        &sys_path,
+    )
+    .unwrap();
+    assert_eq!(cfg2.tools, cfg1.tools);
+    assert!(pending2.is_empty());
+}
