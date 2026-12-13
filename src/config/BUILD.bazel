@@ -15,6 +15,7 @@ rust_library(
     deps = [
         ":cache",
         ":platform",
+        ":trust",
         "//src/logger",
         "//src/version",
         "@crates//:serde",

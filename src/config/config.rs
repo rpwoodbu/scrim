@@ -1,5 +1,8 @@
-pub use platform::{Arch, Os, Platform};
 pub use cache::*;
+pub use platform::{Arch, Os, Platform};
+pub use trust::*;
+
+pub const DEFAULT_SYSTEM_CONFIG_PATH: &str = "/etc/scrim/scrim.yaml";
 
 use logger::scrim_warn;
 use serde::{Deserialize, Serialize};
@@ -837,11 +840,26 @@ pub fn load_config(
     home_dir: Option<&Path>,
     xdg_config_env: Option<&Path>,
 ) -> Result<Config, Box<dyn std::error::Error>> {
+    load_config_with_system_path(
+        start_path,
+        home_dir,
+        xdg_config_env,
+        Path::new(DEFAULT_SYSTEM_CONFIG_PATH),
+    )
+}
+
+pub fn load_config_with_system_path(
+    start_path: &Path,
+    home_dir: Option<&Path>,
+    xdg_config_env: Option<&Path>,
+    system_config_path: &Path,
+) -> Result<Config, Box<dyn std::error::Error>> {
     let mut pending = Vec::new();
     let config = load_config_internal(
         start_path,
         home_dir,
         xdg_config_env,
+        system_config_path,
         None,
         None,
         &mut pending,
@@ -859,12 +877,31 @@ pub fn load_config_with_cache(
     xdg_cache_env: Option<&Path>,
     commit_hash: Option<&str>,
 ) -> Result<(Config, Vec<PendingCacheWrite>), Box<dyn std::error::Error>> {
+    load_config_with_cache_and_system_path(
+        start_path,
+        home_dir,
+        xdg_config_env,
+        xdg_cache_env,
+        commit_hash,
+        Path::new(DEFAULT_SYSTEM_CONFIG_PATH),
+    )
+}
+
+pub fn load_config_with_cache_and_system_path(
+    start_path: &Path,
+    home_dir: Option<&Path>,
+    xdg_config_env: Option<&Path>,
+    xdg_cache_env: Option<&Path>,
+    commit_hash: Option<&str>,
+    system_config_path: &Path,
+) -> Result<(Config, Vec<PendingCacheWrite>), Box<dyn std::error::Error>> {
     let cache_dir = resolve_config_cache_dir(xdg_cache_env, home_dir);
     let mut pending = Vec::new();
     let config = load_config_internal(
         start_path,
         home_dir,
         xdg_config_env,
+        system_config_path,
         Some(&cache_dir),
         commit_hash,
         &mut pending,
@@ -876,18 +913,20 @@ pub fn load_config_internal(
     start_path: &Path,
     home_dir: Option<&Path>,
     xdg_config_env: Option<&Path>,
+    system_config_path: &Path,
     cache_dir: Option<&Path>,
     commit_hash: Option<&str>,
     pending_writes: &mut Vec<PendingCacheWrite>,
 ) -> Result<Config, Box<dyn std::error::Error>> {
     let mut config = Config::default();
 
+    let norm_sys = normalize_lexical_path(system_config_path);
+
     // 1. System-Level Configuration
-    let sys_config_path = Path::new("/etc/scrim/scrim.yaml");
-    if sys_config_path.exists() {
+    if system_config_path.exists() {
         let mut import_stack = Vec::new();
         let c = read_config_internal(
-            sys_config_path,
+            system_config_path,
             &mut import_stack,
             cache_dir,
             commit_hash,
@@ -899,7 +938,8 @@ pub fn load_config_internal(
     // 2. User-Level Configuration (XDG Base Directory Specification)
     let user_config_dir = resolve_config_dir(xdg_config_env, home_dir);
     let user_config_path = user_config_dir.join("scrim/scrim.yaml");
-    if user_config_path.exists() {
+    let norm_user = normalize_lexical_path(&user_config_path);
+    if norm_user != norm_sys && user_config_path.exists() {
         let mut import_stack = Vec::new();
         let c = read_config_internal(
             &user_config_path,
@@ -917,7 +957,8 @@ pub fn load_config_internal(
 
     loop {
         let config_file = current.join("scrim.yaml");
-        if config_file.exists() {
+        let norm_candidate = normalize_lexical_path(&config_file);
+        if norm_candidate != norm_sys && norm_candidate != norm_user && config_file.exists() {
             search_paths.push(config_file);
         }
 

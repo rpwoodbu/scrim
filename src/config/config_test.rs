@@ -1981,3 +1981,154 @@ fn test_parse_errors_tracked_across_layers_and_imports() {
     assert_eq!(imp_cfg.parse_errors.len(), 1);
     assert!(imp_cfg.parse_errors[0].contains("bad_imp.yaml"));
 }
+
+#[test]
+fn test_system_layer_precedence_and_layer_deduplication() {
+    let root = tempdir().unwrap();
+    fs::create_dir_all(root.path().join(".git")).unwrap();
+
+    // 1. Precedence: system < user < workspace
+    let sys_dir = root.path().join("etc/scrim");
+    fs::create_dir_all(&sys_dir).unwrap();
+    let sys_path = sys_dir.join("scrim.yaml");
+    fs::write(
+        &sys_path,
+        "telemetry:\n  file: /tmp/sys.log\ntools:\n  sys_only: { platforms: { any: { system_path: /bin/sys } } }\n  shared: { platforms: { any: { system_path: /bin/shared_sys } } }\n",
+    )
+    .unwrap();
+
+    let xdg_dir = root.path().join("xdg");
+    let user_dir = xdg_dir.join("scrim");
+    fs::create_dir_all(&user_dir).unwrap();
+    fs::write(
+        user_dir.join("scrim.yaml"),
+        "telemetry:\n  file: /tmp/user.log\ntools:\n  shared: { platforms: { any: { system_path: /bin/shared_user } } }\n  user_ws: { platforms: { any: { system_path: /bin/user_ws_from_user } } }\n",
+    )
+    .unwrap();
+
+    let ws_dir = root.path().join("work");
+    fs::create_dir_all(&ws_dir).unwrap();
+    fs::write(
+        ws_dir.join("scrim.yaml"),
+        "tools:\n  user_ws: { platforms: { any: { system_path: /bin/user_ws_from_ws } } }\n",
+    )
+    .unwrap();
+
+    let loaded = load_config_with_system_path(
+        &ws_dir,
+        Some(root.path()),
+        Some(&xdg_dir),
+        &sys_path,
+    )
+    .unwrap();
+    assert_eq!(
+        loaded.telemetry.file,
+        vec![
+            FileTelemetryConfig {
+                path: Some("/tmp/sys.log".to_string())
+            },
+            FileTelemetryConfig {
+                path: Some("/tmp/user.log".to_string())
+            },
+        ]
+    );
+    assert_eq!(
+        loaded.tools.get("sys_only").unwrap().platforms.get("any").unwrap().system_path.as_deref(),
+        Some("/bin/sys")
+    );
+    assert_eq!(
+        loaded.tools.get("shared").unwrap().platforms.get("any").unwrap().system_path.as_deref(),
+        Some("/bin/shared_user")
+    );
+    assert_eq!(
+        loaded.tools.get("user_ws").unwrap().platforms.get("any").unwrap().system_path.as_deref(),
+        Some("/bin/user_ws_from_ws")
+    );
+
+    // 2. Deduplication when user config resolves to same lexical path as system config
+    // Use non-normalized '..' / '.' segments to confirm lexical comparison
+    let non_norm_sys = root.path().join("etc/./scrim/../scrim/scrim.yaml");
+    let etc_xdg = root.path().join("etc");
+    let cache_dir = tempdir().unwrap();
+    let (dedup_user_cfg, pending_sys_same) = load_config_with_cache_and_system_path(
+        &ws_dir,
+        Some(root.path()),
+        Some(&etc_xdg),
+        Some(cache_dir.path()),
+        None,
+        &non_norm_sys,
+    )
+    .unwrap();
+    // Expect exactly 2 pending writes (sys_path once + ws_dir/scrim.yaml once), not 3
+    assert_eq!(pending_sys_same.len(), 2);
+    assert_eq!(
+        dedup_user_cfg.telemetry.file,
+        vec![FileTelemetryConfig {
+            path: Some("/tmp/sys.log".to_string())
+        }]
+    );
+
+    // 3. Workspace discovery excludes system and user config paths when CWD is inside them
+    let sys_nested = sys_dir.join("nested");
+    fs::create_dir_all(&sys_nested).unwrap();
+    let (inside_sys_cfg, pending_inside_sys) = load_config_with_cache_and_system_path(
+        &sys_nested,
+        Some(root.path()),
+        Some(&xdg_dir),
+        Some(cache_dir.path()),
+        None,
+        &non_norm_sys,
+    )
+    .unwrap();
+    // Should load system (1) and user (1), NOT re-load sys_path as workspace (would be 3!)
+    assert_eq!(pending_inside_sys.len(), 2);
+    // User wins over system for `shared`, proving system wasn't re-loaded as workspace after user!
+    assert_eq!(
+        inside_sys_cfg.tools.get("shared").unwrap().platforms.get("any").unwrap().system_path.as_deref(),
+        Some("/bin/shared_user")
+    );
+
+    let user_nested = user_dir.join("nested");
+    fs::create_dir_all(&user_nested).unwrap();
+    // Define a tool only in user config and add a child config under user_nested to check precedence
+    fs::write(
+        user_nested.join("scrim.yaml"),
+        "tools:\n  nested_only: { platforms: { any: { system_path: /bin/nested } } }\n",
+    )
+    .unwrap();
+    let (inside_user_cfg, pending_inside_user) = load_config_with_cache_and_system_path(
+        &user_nested,
+        Some(root.path()),
+        Some(&xdg_dir),
+        Some(cache_dir.path()),
+        None,
+        &sys_path,
+    )
+    .unwrap();
+    // Expect 3: system (1) + user (1) + user_nested (1); user/scrim.yaml is NOT re-loaded as workspace
+    assert_eq!(pending_inside_user.len(), 3);
+    assert!(inside_user_cfg.tools.contains_key("nested_only"));
+
+    // Directly starting in sys_dir or user_dir also excludes them from workspace discovery
+    let (_, pending_at_sys) = load_config_with_cache_and_system_path(
+        &sys_dir,
+        Some(root.path()),
+        Some(&xdg_dir),
+        Some(cache_dir.path()),
+        None,
+        &sys_path,
+    )
+    .unwrap();
+    assert_eq!(pending_at_sys.len(), 2);
+
+    let (_, pending_at_user) = load_config_with_cache_and_system_path(
+        &user_dir,
+        Some(root.path()),
+        Some(&xdg_dir),
+        Some(cache_dir.path()),
+        None,
+        &sys_path,
+    )
+    .unwrap();
+    assert_eq!(pending_at_user.len(), 2);
+}

@@ -42,6 +42,7 @@ fn main() {
 }
 
 struct AppEnvironment {
+    system_config_path: PathBuf,
     home_dir: Option<PathBuf>,
     xdg_config_home: Option<PathBuf>,
     xdg_cache_home: Option<PathBuf>,
@@ -53,6 +54,7 @@ struct AppEnvironment {
 impl AppEnvironment {
     fn capture() -> Self {
         Self {
+            system_config_path: PathBuf::from(config::DEFAULT_SYSTEM_CONFIG_PATH),
             home_dir: env::var_os("HOME").map(PathBuf::from),
             xdg_config_home: env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
             xdg_cache_home: env::var_os("XDG_CACHE_HOME").map(PathBuf::from),
@@ -75,12 +77,13 @@ fn load_configuration_with_writes(
             std::process::exit(1);
         }
     };
-    match config::load_config_with_cache(
+    match config::load_config_with_cache_and_system_path(
         &cwd,
         app_env.home_dir.as_deref(),
         app_env.xdg_config_home.as_deref(),
         app_env.xdg_cache_home.as_deref(),
         BINARY_COMMIT,
+        &app_env.system_config_path,
     ) {
         Ok(res) => res,
         Err(e) => {
