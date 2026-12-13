@@ -48,10 +48,10 @@ The `scrim config` command reports the effective configuration for a target plat
   - `--allow-fallback`: Treats semantic configuration errors in higher-precedence layers as attributed warnings on `stderr`, ignores the defective tool definition from that layer, and falls back to lower-precedence configuration layers.
 - **Arguments**: Optional `<TOOL>` (name of the tool whose configuration to report).
 - **Behavior**:
-  1. Resolves aggregated configuration across system, user, and workspace layers.
+  1. Resolves aggregated configuration across `system`, `user`, and `workspace` layers, applying layer trust rules *(not yet implemented)*. Trust exclusions *(not yet implemented)* (skipped `untrusted` files, disallowed fields stripped in `tools` mode, or ignored/invalid `trust` rules) emit attributed warnings on `stderr` and do NOT cause a non-zero exit status.
   2. Resolves effective tool definitions for the target platform. Tools not configured for the target platform are omitted when listing all tools.
   3. If `<TOOL>` is omitted:
-     - Serializes and prints the effective aggregated configuration in YAML format for all validly resolved tools, sorted in ascending lexicographical order by tool name.
+     - Serializes and prints the effective aggregated configuration in YAML format, including effective `trust` rules *(not yet implemented)* (in canonical form with normalized paths, omitted if no explicit trust rules were declared), active `telemetry` sinks (when configured), and all validly resolved tools sorted in ascending lexicographical order by tool name.
      - If any tools encountered semantic errors, Scrim emits attributed error diagnostics for those tools to standard error and exits with a non-zero exit status (`1`) unless `--allow-fallback` is specified. With `--allow-fallback`, defective tool definitions emit attributed warnings to standard error, fall back to lower-precedence layers if available (or are omitted if unconfigured in lower layers), and Scrim exits with status `0`.
   4. If `<TOOL>` is provided:
      - Validates `<TOOL>` only. If `<TOOL>` has a semantic configuration error, exits with a non-zero exit status (`1`) and an attributed error diagnostic, unless `--allow-fallback` is specified. With `--allow-fallback`, emits an attributed warning on `stderr` and evaluates the lower-precedence configuration layers for `<TOOL>`.
@@ -138,7 +138,7 @@ The `scrim prune` command removes cached tool entries from `<resolved_cache_dir>
 - **Behavior**:
   1. Validates CLI options and parses `--older-than <DURATION>` if provided.
   2. Configuration loading and validation:
-     - If `--unreferenced` is specified: loads the active aggregated configuration and validates all files and tools. Fails fast with exit status `1` and makes no filesystem changes if ANY configuration file had a syntactic parse/read error (warning) OR any tool has a semantic error (preventing a broken `scrim.yaml` from causing configured tools to appear unreferenced and be deleted). Collects all referenced `(<cache_tool_name>, <digest_algorithm>:<digest_value>)` pairs across ALL platforms declared in the active configuration, including fetch fallbacks on hybrid `system_path` + `url` tools and resolving `template` references to `<cache_tool_name>`.
+     - If `--unreferenced` is specified: loads the active aggregated configuration and validates all trusted files and tools. Fails fast with exit status `1` and makes no filesystem changes if ANY trusted configuration file had a syntactic parse/read error (warning) OR any tool has a semantic error (preventing a broken `scrim.yaml` from causing configured tools to appear unreferenced and be deleted). Trust exclusions *(not yet implemented)* (skipped `untrusted` files, disallowed fields stripped in `tools` mode, or ignored/invalid `trust` rules) emit attributed warnings and do NOT block `scrim prune --unreferenced`; pruning evaluates only the resultant trusted configuration. Collects all referenced `(<cache_tool_name>, <digest_algorithm>:<digest_value>)` pairs across ALL platforms declared in the active configuration, including fetch fallbacks on hybrid `system_path` + `url` tools and resolving `template` references to `<cache_tool_name>`.
      - If `[TOOL...]` is specified (with or without `--unreferenced`): loads configuration (if not already loaded) and checks each named `<TOOL>`:
        - If `<TOOL>` is defined in the active config with `template: <template_name>`, fails immediately with exit status `1` and an actionable error (e.g., `Tool '<tool>' uses template '<template_name>'; prune '<template_name>' instead`), making no filesystem changes.
        - If `<TOOL>` is neither defined in the active config nor present as a subdirectory `<resolved_cache_dir>/tools/<tool>/`, fails immediately with exit status `1` and an attributed error, making no filesystem changes. (Tools removed from `scrim.yaml` that still exist in `<resolved_cache_dir>/tools/<tool>/` and configured tools with no cached entries yet are both accepted.)
@@ -184,6 +184,15 @@ The `scrim which` command outputs the precise absolute path of the binary that w
 
 Example `scrim.yaml`:
 ```yaml
+trust: # not yet implemented
+  user: full # valid in system config; carte blanche shorthand
+  workspace:
+    - mode: tools
+      path: ~/work/**
+    - mode: untrusted
+      path: ~/work/vendor/**
+    - mode: full
+      path: ~/work/core/scrim.yaml
 telemetry:
   file: {} # optional; telemetry is disabled when no sinks are configured
 default_platform: linux-x86_64 # optional file-level default platform syntactic sugar
@@ -248,14 +257,71 @@ Scrim works by acting as a drop-in shim for developer tools. Unlike tools that r
 ### Resolution Logic
 When a command (e.g., `node`) is invoked, Scrim follows this resolution logic:
 
-1.  **Configuration Layering**: Scrim resolves configurations by aggregating them across multiple layers. The resultant configuration includes all tools found across all layers. In cases where the same tool or global setting is defined in multiple layers, the layer with the highest precedence wins (i.e., precedence is evaluated on a per-tool basis), with the explicit exception of `telemetry`: telemetry sinks are strictly additive across layers and higher layers cannot disable or override lower-layer sinks. The configuration layers, in increasing order of precedence, are:
-    1. **System-Level Configuration**: `/etc/scrim/scrim.yaml`
-    2. **User-Level Configuration**: `<resolved_config_dir>/scrim/scrim.yaml`. Following the [XDG Base Directory Specification][xdg-basedir], `<resolved_config_dir>` is determined by:
+1.  **Configuration Layering**: Scrim resolves configurations by aggregating them across three formal configuration layer categories. The resultant configuration includes all tools found across all trusted layers. In cases where the same tool or global setting is defined in multiple layers, the layer with the highest precedence wins (i.e., precedence is evaluated on a per-tool basis), with two exceptions: `telemetry` sinks are strictly additive across layers (higher layers cannot disable or override lower-layer sinks), and `trust` rules *(not yet implemented)* accumulate sequentially in layer and import precedence order using last-matching-rule-wins evaluation. The configuration layer categories, in increasing order of precedence, are:
+    1. **`system` (`/etc/scrim/scrim.yaml`)**: System-level configuration (and its transitive `imports`). The system config path is supplied explicitly by the application entrypoint (`system_config_path: &Path` per the No Global State principle for hermetic testing) *(not yet implemented)*.
+    2. **`user` (`<resolved_config_dir>/scrim/scrim.yaml`)**: User-level configuration (and its transitive `imports`). Following the [XDG Base Directory Specification][xdg-basedir], `<resolved_config_dir>` is determined by:
         1. Environment variable: `XDG_CONFIG_HOME`, if set, non-empty, and an absolute path.
         2. Default location: `~/.config` (falling back to `./.config` if `$HOME` is unset).
-    3. **Recursive Search**: Search upwards from the current working directory (CWD) for `scrim.yaml` files. To minimize filesystem overhead, the search automatically stops when it encounters a known repository boundary (e.g., a `.git` directory). Configuration files found in child directories take precedence over those found in their parent directories.
+    3. **`workspace` (Recursive Search)**: Search upwards from the current working directory (CWD) for `scrim.yaml` files (and their transitive `imports`). To minimize filesystem overhead, the search automatically stops when it encounters a known repository boundary (e.g., a `.git` directory). Configuration files found in child directories take precedence over those found in their parent directories (evaluated shallowest-to-deepest).
+    - **Category Membership of Imports** *(Not yet implemented)*: Any configuration file loaded via `imports` effectively belongs to the importing file's category (`system`, `user`, or `workspace`) and inherits its effective trust mode regardless of where the imported file resides on disk.
+    - **Layer Deduplication** *(Not yet implemented)*:
+      - If the lexically normalized `user` config path matches the lexically normalized `system` config path (default `/etc/scrim/scrim.yaml`, e.g., if `XDG_CONFIG_HOME=/etc`), it is skipped as the `user` layer rather than loaded twice.
+      - The lexically normalized `system` config path and `user` config path are excluded from upward `workspace` discovery so invoking Scrim inside `/etc/scrim` or `$XDG_CONFIG_HOME/scrim` does not re-discover them as `workspace` files.
 2.  **Configuration Rules**:
-    - **Note**: The configuration uses YAML and separates global settings (like `telemetry`) from tool-specific configurations.
+    - **Note**: The configuration uses YAML and separates global settings (like `trust` *(not yet implemented)* and `telemetry`) from tool-specific configurations.
+    - **Trust & Layer Delegation** *(Not yet implemented)*: Configuration layers govern what lower layers may define via explicit trust delegation.
+        - **Motivation & Scope**: The trust mechanism prevents arbitrary code checkouts from silently altering which tools are fetched and executed (or injecting host-level settings) through the installed Scrim, and may also prevent user configurations from altering that behavior through the installed Scrim (expected to be a rarer use case). It is strictly a guardrail to prevent accidents and surprises during good-faith use of Scrim, not a broad system security boundary: Scrim does not and cannot control what tools are fetched or executed in the broadest sense—barring external policy, a user is free to install any Scrim binary (including one patched to override trust), and a user or an arbitrary checkout's build can execute any tool directly with or without Scrim.
+        - **Default Trust Posture**:
+          - `system` is always trusted in `full` mode.
+          - When the `system` config file (default `/etc/scrim/scrim.yaml`) does **not** exist on disk: the default trust modes are `user: full` and `workspace: untrusted`.
+          - When the `system` config file (default `/etc/scrim/scrim.yaml`) **does** exist on disk (whether it parses cleanly, omits `trust`, or fails to read or parse): the default trust modes are `user: untrusted` and `workspace: untrusted` (fail-closed; `system` MUST explicitly delegate trust to lower layers).
+        - **Trust Modes** (designed as an extensible enum; initially three modes):
+          1. `full`: A configuration file may define anything valid for its layer (`tools`, `default_platform`, `imports`, `telemetry`, `trust`, and any future global/host-level settings).
+          2. `tools`: A configuration file may only define `tools`, `default_platform`, and `imports`. Broad or host-level settings (`telemetry`, `trust`, and any future items such as cache behavior or network proxy configuration) are disallowed.
+          3. `untrusted`: A configuration file MUST NOT be read, parsed, or cached at all.
+        - **Delegation Chain & Layer Precedence**:
+          - Only `full`-trusted files may declare `trust` rules (`tools` mode cannot delegate trust).
+          - `system` may declare `trust.user` and `trust.workspace`.
+          - A `full`-trusted `user` configuration may declare `trust.workspace`.
+          - A `full`-trusted `workspace` configuration may declare `trust.workspace` applying to deeper child `workspace` configurations (since `workspace` files are evaluated shallowest-to-deepest, parent before child).
+          - `trust.user` is only valid in the `system` layer; if declared in `user` or `workspace` (even in `full` mode), Scrim emits an attributed warning on `stderr` and ignores `trust.user` while preserving all other valid settings (including `trust.workspace`).
+          - Standard layer precedence applies: a `full`-trusted higher-precedence layer (`user` over `system`, or a parent `workspace` over `user`/`system`) may refine or override `workspace` trust rules in either direction. To disallow user delegation through Scrim, set `trust.user` to `tools` or `untrusted`.
+        - **Canonical Schema & Shorthands**:
+          - Trust is configured via the top-level `trust` mapping with optional `user` and `workspace` keys (`trust: {}` is valid and adds no rules; unknown keys or bare `null` values like `trust:`, `user:`, or `workspace:` are rejected as strict YAML parse errors):
+            ```yaml
+            trust:
+              user:
+                - mode: full
+              workspace:
+                - mode: tools
+                  path: ~/work/**
+                - mode: untrusted
+                  path: ~/work/vendor/**
+            ```
+          - Canonically, each layer key maps to an ordered sequence of structured rule objects `{ mode: <full|tools|untrusted>, path?: <path_or_glob> }`.
+            - `mode` is required (`full`, `tools`, or `untrusted`).
+            - `path` is optional; omitting `path` delegates _carte blanche_ to that layer. Paths specified in trust rules do NOT need to exist on disk for a configuration to be valid.
+          - **Shorthands**: Each layer key also accepts a bare mode scalar (`user: full`, `workspace: tools`, `workspace: untrusted`) as shorthand for `[{ mode: <mode> }]`, or a single rule object (`workspace: { mode: tools, path: ~/work/** }`) as shorthand for a 1-element sequence.
+          - **Canonical Output**: `scrim config` always serializes effective `trust` rules in canonical sequence-of-objects form with lexically normalized paths (omitting `path` on _carte blanche_ rules), and omits `trust` when no explicit rules were declared.
+        - **Path Normalization & Pattern Matching**:
+          - **Pattern Syntax**: Modeled on Bazel / Git glob patterns (using a standard Rust globbing crate such as `globset` with literal path separators so `*` does not match `/`):
+            - `*` matches zero or more characters within a single path segment.
+            - `**` matches zero or more path segments recursively.
+            - `?` matches a single non-separator character.
+            - Exact file paths (without wildcards) match only that exact normalized path.
+          - **Lexical Normalization**: Trust path patterns and candidate configuration file paths are normalized purely lexically (no `fs::canonicalize()` / symlink dereferencing, avoiding extra hot-path syscalls and keeping symlinked configs such as Nix, Home Manager, or GNU Stow working):
+            1. Leading `~` (`~` or `~/...`) expands using `home_dir` (`$HOME` captured in `AppEnvironment`).
+            2. Relative paths resolve relative to the directory containing the configuration file declaring the rule (matching `imports` semantics and enabling portable parent-workspace rules such as `services/**`).
+            3. `.` and `..` components are collapsed lexically.
+          - **Explicit Globs Required (No Trailing-Slash Shorthand)**: Patterns ending in `/`, empty `path: ""`, invalid glob syntax, or leading `~` when `$HOME` is unset are rejected per Global Settings Fault Tolerance: Scrim emits an attributed warning on `stderr` and discards only the invalid rule entry, keeping remaining valid rules intact.
+          - **`XDG_CONFIG_HOME` Interaction**: `trust.user` rules match against `<resolved_config_dir>/scrim/scrim.yaml`. _Carte blanche_ `trust.user` matches any `XDG_CONFIG_HOME` path; when `system` specifies path-based `trust.user` rules (e.g., `~/.config/scrim/scrim.yaml`), any non-matching user config path (such as via a custom `XDG_CONFIG_HOME`) falls back to the layer default (`untrusted`).
+        - **Rule Evaluation Order (Last Match Wins)**:
+          - Trust rules accumulate sequentially in layer and import precedence order: within a single file, `precedence: before` imports → the file's own `trust` rules → `precedence: after` imports; across layers, `system` → `user` → `workspace` configs shallowest-to-deepest (so each `full`-trusted `workspace` config's `trust.workspace` rules are accumulated into the effective policy and apply to any subsequent deeper `workspace` configs).
+          - For any candidate `user` or `workspace` file, accumulated rules for its layer are evaluated in order and the **last matching rule** determines its effective trust mode (if no rule matches, the layer default applies). Because evaluation is sequential, a `full`-trusted `user` config (or parent `workspace` config) appends its `trust.workspace` rules after lower-precedence rules before deeper files are evaluated; `tools` and `untrusted` files contribute no trust rules.
+        - **Trust Violations & Warnings**:
+          - Trust violations MUST NOT cause any command or proxy invocation to fail on those grounds.
+          - **`untrusted` files**: Whenever an existing `user` or `workspace` configuration file resolves to `untrusted`, Scrim skips reading, parsing, and caching it and ALWAYS emits an attributed warning on `stderr` (e.g., `[Scrim] Warning: Ignoring untrusted configuration file '<path>'`).
+          - **`tools`-mode disallowed fields**: When a `tools`-trusted file (including any file imported by a `tools`-trusted file) contains known disallowed top-level fields (`telemetry`, `trust`, or future privileged/host-level settings), Scrim skips deserializing those fields' values, emits an attributed warning on `stderr` indicating that the resultant configuration excludes untrusted elements, and loads all allowed fields (`tools`, `default_platform`, `imports`). Unknown or misspelled top-level keys remain strict YAML parse errors.
     - **Telemetry Configuration**: Telemetry is configured via the top-level `telemetry` mapping, which groups sinks by sink type (currently `file`). Telemetry is disabled when no sinks are configured across any layer.
         - **Canonical Schema & Shorthands**:
           - Each sink type under `telemetry` (currently `file`) is canonically a sequence of structured sink objects:
@@ -297,6 +363,7 @@ When a command (e.g., `node`) is invoked, Scrim follows this resolution logic:
             2. The current configuration file's own definitions.
             3. All `precedence: after` imports (in declared sequence).
         - **Transitive Imports & Cycle Detection**: Imported files may themselves contain `imports`. Scrim tracks the canonical paths of configuration files currently in the active import stack; if a circular import is detected, Scrim MUST abort with an actionable error indicating the cycle.
+        - **Category & Trust Inheritance** *(Not yet implemented)*: Imported files effectively belong to the importing file's category (`system`, `user`, or `workspace`) and inherit its effective trust mode regardless of file location on disk. Relative paths in `trust` rules declared inside an imported file resolve relative to that imported file's directory (and any `trust` rules contributed by an imported file obey its `precedence: before` / `after` ordering). Because `untrusted` files are never read or parsed, their `imports` are never evaluated.
     - **Platforms and Architectures**:
       - **Target Platform Strings**: Platform identifiers use the hyphen-delimited format `<os>-<arch>` (e.g. `linux-x86_64`, `linux-aarch64`, `macos-aarch64`, `macos-x86_64`).
       - **Canonical Names**:
@@ -327,13 +394,13 @@ When a command (e.g., `node`) is invoked, Scrim follows this resolution logic:
     
     - **Configuration Validation & Fault Tolerance**:
       - To enforce the actionable UX principles, Scrim explicitly rejects invalid configurations with clear, attributed error messages rather than silently ignoring properties.
-      - **Syntactic Parse Tolerance**: If a configuration file encounters a YAML parse error or read failure (across system, user, and CWD search layers, as well as imported files), Scrim emits an attributed warning to standard error, discards that specific file entirely, and proceeds using lower-precedence configuration layers and remaining imports. This limits the blast radius of defective files in the workspace, allowing proxy shims to remain functional if definitions exist in lower-precedence files or PATH.
-      - **Lazy Validation**: Configuration parsing and layering strictly parse and merge configuration structures without eagerly validating all tool definitions. File-scoped desugaring (applying `default_platform`) is processed per-file during configuration loading, while semantic tool validation is evaluated lazily on demand when a specific tool is resolved or executed. For commands requiring full configuration inspection (`scrim links`, `scrim config`, `scrim fetch --all`, and `scrim prune --unreferenced`), all tools are validated during command execution (and `scrim prune --unreferenced` additionally fails fast on syntactic parse warnings).
+      - **Syntactic Parse Tolerance**: If a configuration file encounters a YAML parse error or read failure (across `system`, `user`, and `workspace` layers, as well as imported files), Scrim emits an attributed warning to standard error, discards that specific file entirely, and proceeds using lower-precedence configuration layers and remaining imports. This limits the blast radius of defective files in the workspace, allowing proxy shims to remain functional if definitions exist in lower-precedence files or PATH. When the `system` config file (default `/etc/scrim/scrim.yaml`) exists on disk and fails to read or parse, it is discarded with a warning and default trust for `user` and `workspace` remains `untrusted` (fail-closed) *(not yet implemented)*.
+      - **Lazy Validation**: Configuration parsing and layering strictly parse and merge configuration structures without eagerly validating all tool definitions. File-scoped desugaring (applying `default_platform`) is processed per-file during configuration loading, while semantic tool validation is evaluated lazily on demand when a specific tool is resolved or executed. For commands requiring full configuration inspection (`scrim links`, `scrim config`, `scrim fetch --all`, and `scrim prune --unreferenced`), all tools are validated during command execution (and `scrim prune --unreferenced` additionally fails fast on syntactic parse warnings in trusted files).
       - **Semantic Error Isolation**: Semantic configuration errors (such as missing mandatory digests, invalid platform identifiers, mutually exclusive fields, empty configurations, or mixing tool-level platform properties with a `platforms` map) are strictly isolated to the affected tool definition. A semantic defect in tool $A$ MUST NOT invalidate the configuration or prevent another tool $B$ from resolving or executing.
-      - **Global Settings Fault Tolerance**: Semantic errors in global settings (such as an invalid top-level `default_platform` or malformed global options) emit an attributed warning to standard error, ignore the invalid setting, and fall back to the setting's default or lower-precedence layer.
+      - **Global Settings Fault Tolerance**: Semantic errors in global settings (such as an invalid top-level `default_platform`, malformed `telemetry` sink entries, invalid `trust` rules *(not yet implemented)*—such as invalid glob syntax, trailing `/`, empty `path`, or `~` when `$HOME` is unset—or `trust.user` declared in `user`/`workspace` layers *(not yet implemented)*) emit an attributed warning to standard error, ignore the invalid entry or setting, and fall back to the setting's default or lower-precedence layer. Similarly, disallowed top-level settings (`telemetry`, `trust`) encountered in `tools` mode *(not yet implemented)* are stripped with an exclusion warning while keeping allowed fields intact.
       - **Principle of Least Surprise for Broken Tools**: If a tool $A$ has a semantic error in a higher-precedence configuration layer, invoking tool $A$ (via proxy shim or `scrim run`) MUST fail fast with an actionable error describing the defect rather than silently falling back to a lower-precedence layer or PATH. Silently falling back would mask configuration mistakes and risk executing an unexpected or incompatible binary. To allow manual recovery or inspection when desired, `scrim run`, `scrim which`, `scrim config`, and `scrim fetch` support the `--allow-fallback` flag to treat such semantic errors as attributed warnings on standard error and fall back to lower-precedence layers (with `run` and `which` also falling back to PATH, while `config` and `fetch` fall back to lower-precedence config layers only).
       - Specifically, validation enforces:
-        1. YAML parsing must be strict: unknown or misspelled fields must be rejected with an error rather than silently ignored. (Such errors cause the file to be discarded with a warning).
+        1. YAML parsing must be strict: unknown or misspelled fields must be rejected with an error rather than silently ignored. (Such errors cause the file to be discarded with a warning; in `tools` mode *(not yet implemented)*, known disallowed fields such as `telemetry` and `trust` are recognized as disallowed rather than unknown and skipped with a warning while preserving allowed fields.)
         2. `system_path` may be specified alongside fetch-related properties (`url` or `template`, along with `archive_path`). In this mode, `system_path` is preferred if the target executable exists on the system at execution time; if the file at `system_path` does not exist, Scrim falls back to fetching the tool. However, `system_path` cannot be combined with partial fetch definitions (all required fetch properties must still be validly specified).
         3. `template` is mutually exclusive with `url` and digests.
         4. Exactly one digest must be specified when fetching (digest algorithms are mutually exclusive).
@@ -345,12 +412,13 @@ When a command (e.g., `node`) is invoked, Scrim follows this resolution logic:
 
     - **Configuration Caching**:
       - To eliminate YAML parsing overhead on repeat invocations, Scrim caches parsed configuration ASTs in binary format (`bincode`) under `<resolved_cache_dir>/config/`.
-      - **Per-File Caching**: Caching operates on individual configuration files (`/etc/scrim/scrim.yaml`, `$XDG_CONFIG_HOME/scrim/scrim.yaml`, workspace `scrim.yaml` files, and imported files). Each configuration file's parsed representation is cached independently, keyed by the SHA-256 hash of its canonical path (`<sha256(canonical_path)>.bin`).
+      - **Trust Isolation** *(Not yet implemented)*: `untrusted` files are NEVER read from or written to the configuration cache.
+      - **Per-File Caching**: Caching operates on individual trusted configuration files (`/etc/scrim/scrim.yaml`, `$XDG_CONFIG_HOME/scrim/scrim.yaml`, workspace `scrim.yaml` files, and imported files). Each configuration file's parsed representation is cached independently, keyed by the SHA-256 hash of `(canonical_path, layer_category, effective_trust_mode)` (`<sha256(...)>.bin`) *(not yet implemented; currently keyed by `canonical_path`)*, preventing trust-mode transitions or cross-layer imports of the same file from leaking untrusted elements or thrashing cache entries. Cached files store raw (unexpanded) `trust` rule paths *(not yet implemented)* so `~` expansion always reflects the current `$HOME`.
       - **Freshness & Invalidation**: When reading a configuration file, Scrim inspects the cache entry header:
-        - Scrim compares the recorded source file modification time (`mtime`) and file size (`size`) against the filesystem `stat` of the source YAML file.
-        - The cache entry also records a cache schema version and Scrim version/commit identifier. If the Scrim binary or cache format changes, existing cache entries are automatically treated as misses.
-        - If `mtime`, `size`, and version match, Scrim deserializes the cached AST directly via `bincode`, bypassing YAML text tokenization and parsing entirely.
-        - If the cache entry is missing, corrupted, or stale, Scrim parses the YAML file, applies file-scoped desugaring, and writes an updated cache entry.
+        - Scrim compares the recorded source file modification time (`mtime`) and file size (`size`), along with the layer category and effective trust mode *(not yet implemented)*, against the current load context and filesystem `stat` of the source YAML file.
+        - The cache entry also records an incremented cache schema version *(not yet implemented)* and Scrim version/commit identifier. If the Scrim binary or cache format changes, existing cache entries are automatically treated as misses.
+        - If `mtime`, `size`, layer/trust metadata *(not yet implemented)*, and version match, Scrim deserializes the cached AST directly via `bincode`, bypassing YAML text tokenization and parsing entirely.
+        - If the cache entry is missing, corrupted, or stale, Scrim parses the YAML file (respecting the effective trust mode *(not yet implemented)*), applies file-scoped desugaring, and writes an updated cache entry.
       - **Atomic Updates & Concurrency**: Cache writes use atomic replacement: Scrim writes the binary payload to a unique temporary file in the cache directory and renames it to the target cache filename. This prevents concurrent proxy processes from observing partially written cache files.
       - **Post-Fork Background Persistence**: On tool execution paths (proxy shims and `scrim run`), all work related to persisting cache updates—including binary serialization via `bincode`, temporary file creation, and atomic filesystem renames—is deferred to run post-`fork()` in the background child process. The parent process immediately calls `execve()` for the target tool without waiting for cache encoding or disk I/O. For commands without tool execution (e.g., `scrim config`, `scrim links`, `scrim fetch`, `scrim prune`), cache writes occur synchronously.
       - **Fault Tolerance**: Configuration caching is strictly an optimization. If cache reads or writes fail for any reason (e.g., read-only filesystem, permission denial, corrupted binary data), Scrim fails open: it silently falls back to standard YAML parsing and execution proceeds without interruption.
@@ -446,11 +514,11 @@ Performance is a primary design goal. To ensure Scrim remains thin and fast, we 
 
 ### Microbenchmarks
 - We use `criterion` to measure both isolated subsystems and End-to-End (E2E) hot-path proxy overhead:
-    - **Config resolution (`config_resolution`)**: Layered discovery across user config (with `imports`), upward workspace search stopping at a `.git` boundary, and merging.
+    - **Config resolution (`config_resolution`)**: Layered discovery across user config (with `imports` and workspace trust *(not yet implemented)*), upward workspace search stopping at a `.git` boundary, and merging.
     - **Config parsing (`config_parsing_minimal`, `config_parsing_realistic`)**: YAML deserialization and file-scoped normalization for both a minimal (2-tool) config and a realistic 50-tool multi-platform config, exercising the release allocator behavior.
     - **Tool resolution (`resolve_tool`)**: Resolving a templated tool across a multi-platform configuration.
-    - **E2E minimal shim overhead (`e2e_shim_minimal`)**: Net time added by Scrim proxying `/bin/true` via a 1-tool `system_path` configuration with telemetry disabled (baseline shim floor).
-    - **E2E realistic shim overhead (`e2e_shim_realistic`)**: Net time added by Scrim proxying a cached fetched binary (`/bin/true` copy + verified `.url` file) resolved via a `template` across layered user + imported (50-tool) + nested workspace configs with a `.git` boundary and **file telemetry enabled** (writing to an isolated temporary log file, verifying telemetry does not regress hot-path latency).
+    - **E2E minimal shim overhead (`e2e_shim_minimal`)**: Net time added by Scrim proxying `/bin/true` via a 1-tool `system_path` configuration (user config trusting the workspace fixture *(not yet implemented)*) with telemetry disabled (baseline shim floor).
+    - **E2E realistic shim overhead (`e2e_shim_realistic`)**: Net time added by Scrim proxying a cached fetched binary (`/bin/true` copy + verified `.url` file) resolved via a `template` across layered user (which trusts the benchmark workspace fixture *(not yet implemented)*) + imported (50-tool) + nested workspace configs with a `.git` boundary and **file telemetry enabled** (writing to an isolated temporary log file, verifying telemetry does not regress hot-path latency).
 - **Measurement Methodology & Isolation**:
     - E2E benchmarks measure **net added overhead** (`shim - direct`) using paired, interleaved executions inside Criterion's `iter_custom` (alternating direct `/bin/true` and shim runs within each measurement batch, alternating execution order across iterations, and accumulating `shim_duration - direct_duration`). This cancels process-spawn baseline cost and prevents CPU frequency or load drift between baseline and shim measurements.
     - All benchmarks run in isolated temporary environments with explicit `HOME`, `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, `XDG_STATE_HOME`, and `.git` boundaries so host configuration, caches, and telemetry logs never influence results or leak outside the fixture.
