@@ -676,15 +676,21 @@ impl Config {
     pub fn merge(mut self, other: Config) -> Self {
         self.trust.merge(other.trust);
         self.telemetry.merge(other.telemetry);
-        for (tool_name, mut other_tool) in other.tools {
-            if let Some(prev_tool) = self.tools.remove(&tool_name) {
-                let mut curr = &mut other_tool;
-                while let Some(ref mut next) = curr.fallback {
-                    curr = next;
+        // Fast path: move the incoming map directly when merging into an empty accumulator
+        // (such as empty `before_config` on files without `before` imports), avoiding BTreeMap churn.
+        if self.tools.is_empty() {
+            self.tools = other.tools;
+        } else {
+            for (tool_name, mut other_tool) in other.tools {
+                if let Some(prev_tool) = self.tools.remove(&tool_name) {
+                    let mut curr = &mut other_tool;
+                    while let Some(ref mut next) = curr.fallback {
+                        curr = next;
+                    }
+                    curr.fallback = Some(Box::new(prev_tool));
                 }
-                curr.fallback = Some(Box::new(prev_tool));
+                self.tools.insert(tool_name, other_tool);
             }
-            self.tools.insert(tool_name, other_tool);
         }
         self.warnings.extend(other.warnings);
         self.parse_errors.extend(other.parse_errors);
