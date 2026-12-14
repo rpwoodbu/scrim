@@ -5,7 +5,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use tempfile::tempdir;
-use test_helpers::find_scrim_bin;
+use test_helpers::{find_scrim_bin, write_user_workspace_trust};
 
 const TRUE_PLATFORMS: [(&str, &str); 3] = [
     (
@@ -57,7 +57,7 @@ fn build_realistic_tools_yaml(extra_tool_count: usize) -> String {
     yaml
 }
 
-fn setup_realistic_user_config(xdg_config: &Path) {
+fn setup_realistic_user_config(xdg_config: &Path, workspace_root: &Path) {
     let user_scrim = xdg_config.join("scrim");
     fs::create_dir_all(&user_scrim).unwrap();
     fs::write(
@@ -67,7 +67,10 @@ fn setup_realistic_user_config(xdg_config: &Path) {
     .unwrap();
     fs::write(
         user_scrim.join("scrim.yaml"),
-        "imports:\n  - path: imported.yaml\n    optional: true\n    precedence: after\ntools:\n  git:\n    platforms:\n      any:\n        system_path: /usr/bin/git\n",
+        format!(
+            "trust:\n  workspace:\n    - mode: tools\n      path: {:?}\nimports:\n  - path: imported.yaml\n    optional: true\n    precedence: after\ntools:\n  git:\n    platforms:\n      any:\n        system_path: /usr/bin/git\n",
+            format!("{}/**", workspace_root.display()),
+        ),
     )
     .unwrap();
 }
@@ -96,10 +99,10 @@ fn bench_config_resolution(c: &mut Criterion) {
     let dir = tempdir().unwrap();
     let home_dir = dir.path().join("home");
     let xdg_config = dir.path().join("xdg_config");
-    fs::create_dir_all(&home_dir).unwrap();
-    setup_realistic_user_config(&xdg_config);
-
     let repo_root = dir.path().join("repo");
+    fs::create_dir_all(&home_dir).unwrap();
+    setup_realistic_user_config(&xdg_config, &repo_root);
+
     let child = repo_root.join("a/b/c");
     fs::create_dir_all(repo_root.join(".git")).unwrap();
     fs::create_dir_all(&child).unwrap();
@@ -224,6 +227,7 @@ fn bench_e2e_shim(c: &mut Criterion) {
         fs::create_dir_all(&xdg_cache).unwrap();
         fs::create_dir_all(&xdg_state).unwrap();
         fs::create_dir_all(repo.join(".git")).unwrap();
+        write_user_workspace_trust(&xdg_config, &repo, "full");
 
         fs::write(
             repo.join("scrim.yaml"),
@@ -262,9 +266,12 @@ fn bench_e2e_shim(c: &mut Criterion) {
         let xdg_config = dir.path().join("xdg_config");
         let xdg_cache = dir.path().join("xdg_cache");
         let xdg_state = dir.path().join("xdg_state");
+        // Nested workspace inside .git repo (2 levels deep)
+        let repo = dir.path().join("repo");
+        let sub = repo.join("packages/app");
         fs::create_dir_all(&home).unwrap();
         fs::create_dir_all(&xdg_state).unwrap();
-        setup_realistic_user_config(&xdg_config);
+        setup_realistic_user_config(&xdg_config, &repo);
 
         // Pre-populate cached binary + .url file for all supported platforms
         let tools_cache = xdg_cache.join("scrim/tools/true_base");
@@ -280,9 +287,6 @@ fn bench_e2e_shim(c: &mut Criterion) {
             .unwrap();
         }
 
-        // Nested workspace inside .git repo (2 levels deep)
-        let repo = dir.path().join("repo");
-        let sub = repo.join("packages/app");
         fs::create_dir_all(repo.join(".git")).unwrap();
         fs::create_dir_all(&sub).unwrap();
         fs::write(repo.join("scrim.yaml"), "{}\n").unwrap();

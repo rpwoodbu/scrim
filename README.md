@@ -39,6 +39,10 @@ Scrim is configured by `scrim.yaml` that may be placed in your project, in your 
 The only other requirement is that each tool needs to have a link (symbolic or hard) in the path which points to the installed `scrim` binary. (This is similar in principle to `busybox`.) You can create and synchronize these links automatically with `scrim links <DIR>`.
 
 ```yaml
+trust:
+  workspace:
+    - mode: tools
+      path: ~/src/trusted-org/**
 telemetry:
   file: {} # optional; defaults to ${XDG_STATE_HOME:-~/.local/state}/scrim/telemetry.log
 default_platform: linux-x86_64 # optional file-level default platform
@@ -104,6 +108,22 @@ Configuration files can import definitions from other files using the top-level 
 - **Relative Path Resolution**: Relative paths are resolved relative to the directory of the file declaring the import.
 - **Precedence**: `precedence: before` (the default) imports definitions as defaults that can be overridden by the importing file. `precedence: after` imports definitions as overrides that take precedence over the importing file.
 - **Optional Imports**: Set `optional: true` to silently ignore missing files; by default (`optional: false`), missing files trigger an error.
+
+### Configuration Layers & Trust
+
+Scrim formalizes three configuration layer categories (in increasing precedence order):
+
+1. **System** (`/etc/scrim/scrim.yaml`): Always has `full` trust.
+2. **User** (`${XDG_CONFIG_HOME:-~/.config}/scrim/scrim.yaml`): Defaults to `full` trust when no system config exists, or `untrusted` if `/etc/scrim/scrim.yaml` exists without delegating user trust (fail-closed).
+3. **Workspace** (`scrim.yaml` discovered upward to `.git`): Defaults to `untrusted`.
+
+Layers can delegate trust via the top-level `trust` key (`user` in system configs, `workspace` in `full`-trusted system, user, or parent workspace configs):
+
+- **`full`**: Allows all configuration fields, including `telemetry`, `trust` delegation rules, `default_platform`, `imports`, and `tools`.
+- **`tools`**: Allows only `tools`, `default_platform`, and `imports`; disallowed fields such as `telemetry` and `trust` are excluded with a warning.
+- **`untrusted`**: The file is not read, parsed, or cached, and a warning is emitted on `stderr`.
+
+Rules under `trust` are evaluated sequentially across layers and imports using last-matching-rule-wins glob matching (`/` separator literal), normalizing `~` against `$HOME` and relative patterns against the declaring file's directory. Files loaded via `imports` belong to the importing file's category and inherit its effective trust mode regardless of file location.
 
 ## Usage
 

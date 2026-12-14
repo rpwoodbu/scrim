@@ -142,6 +142,7 @@ pub fn resolve_effective_config_for_platform(
 
     EffectiveConfigResolution {
         config: Config {
+            trust: config.trust.clone(),
             default_platform: None,
             telemetry: config.telemetry.clone(),
             imports: Vec::new(),

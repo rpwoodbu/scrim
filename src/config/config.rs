@@ -652,6 +652,8 @@ impl<'de> Deserialize<'de> for TelemetryConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
+    #[serde(default, skip_serializing_if = "TrustConfig::is_empty")]
+    pub trust: TrustConfig,
     #[serde(default, skip_serializing)]
     pub default_platform: Option<String>,
     #[serde(default, skip_serializing_if = "TelemetryConfig::is_empty")]
@@ -672,6 +674,7 @@ impl Config {
     }
 
     pub fn merge(mut self, other: Config) -> Self {
+        self.trust.merge(other.trust);
         self.telemetry.merge(other.telemetry);
         for (tool_name, mut other_tool) in other.tools {
             if let Some(prev_tool) = self.tools.remove(&tool_name) {
@@ -683,6 +686,7 @@ impl Config {
             }
             self.tools.insert(tool_name, other_tool);
         }
+        self.warnings.extend(other.warnings);
         self.parse_errors.extend(other.parse_errors);
         self.default_platform = None;
         self
@@ -696,6 +700,7 @@ impl Config {
             }
         }
         Ok(Config {
+            trust: self.trust.clone(),
             default_platform: None,
             telemetry: self.telemetry.clone(),
             imports: Vec::new(),
@@ -909,6 +914,148 @@ pub fn load_config_with_cache_and_system_path(
     Ok((config, pending))
 }
 
+const TOOLS_MODE_DISALLOWED_FIELDS: &[&str] = &["telemetry", "trust"];
+
+fn parse_yaml_for_trust_mode(
+    yaml_str: &str,
+    trust_mode: CachedTrustMode,
+) -> Result<(Config, Vec<String>), serde_yaml::Error> {
+    match trust_mode {
+        CachedTrustMode::Full => {
+            let cfg: Config = serde_yaml::from_str(yaml_str)?;
+            Ok((cfg, Vec::new()))
+        }
+        CachedTrustMode::Tools => {
+            struct ToolsConfigVisitor;
+
+            impl<'de> serde::de::Visitor<'de> for ToolsConfigVisitor {
+                type Value = (Config, Vec<String>);
+
+                fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                    formatter.write_str("a tools-mode configuration mapping")
+                }
+
+                fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+                where
+                    A: serde::de::MapAccess<'de>,
+                {
+                    let mut default_platform: Option<Option<String>> = None;
+                    let mut imports: Option<Vec<ImportEntry>> = None;
+                    let mut tools: Option<BTreeMap<String, ToolConfig>> = None;
+                    let mut excluded_fields: Vec<String> = Vec::new();
+
+                    while let Some(key) = map.next_key::<String>()? {
+                        match key.as_str() {
+                            "default_platform" => {
+                                if default_platform.is_some() {
+                                    return Err(serde::de::Error::duplicate_field(
+                                        "default_platform",
+                                    ));
+                                }
+                                default_platform = Some(map.next_value::<Option<String>>()?);
+                            }
+                            "imports" => {
+                                if imports.is_some() {
+                                    return Err(serde::de::Error::duplicate_field("imports"));
+                                }
+                                imports = Some(map.next_value::<Vec<ImportEntry>>()?);
+                            }
+                            "tools" => {
+                                if tools.is_some() {
+                                    return Err(serde::de::Error::duplicate_field("tools"));
+                                }
+                                tools = Some(map.next_value::<BTreeMap<String, ToolConfig>>()?);
+                            }
+                            k if TOOLS_MODE_DISALLOWED_FIELDS.contains(&k) => {
+                                let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                                if !excluded_fields.iter().any(|existing| existing == k) {
+                                    excluded_fields.push(key);
+                                }
+                            }
+                            other => {
+                                return Err(serde::de::Error::unknown_field(
+                                    other,
+                                    &["default_platform", "imports", "tools"],
+                                ));
+                            }
+                        }
+                    }
+
+                    Ok((
+                        Config {
+                            trust: TrustConfig::default(),
+                            default_platform: default_platform.flatten(),
+                            telemetry: TelemetryConfig::default(),
+                            imports: imports.unwrap_or_default(),
+                            tools: tools.unwrap_or_default(),
+                            warnings: Vec::new(),
+                            parse_errors: Vec::new(),
+                        },
+                        excluded_fields,
+                    ))
+                }
+            }
+
+            let deserializer = serde_yaml::Deserializer::from_str(yaml_str);
+            serde::Deserializer::deserialize_any(deserializer, ToolsConfigVisitor)
+        }
+    }
+}
+
+struct LoadedConfig {
+    config: Config,
+    user_rules: Vec<CompiledTrustRule>,
+    workspace_rules: Vec<CompiledTrustRule>,
+}
+
+fn to_cached_trust_mode(mode: TrustMode) -> Option<CachedTrustMode> {
+    match mode {
+        TrustMode::Full => Some(CachedTrustMode::Full),
+        TrustMode::Tools => Some(CachedTrustMode::Tools),
+        TrustMode::Untrusted => None,
+    }
+}
+
+fn load_layer_file_with_trust(
+    path: &Path,
+    layer: ConfigLayer,
+    cached_layer: CachedConfigLayer,
+    policy: &mut TrustPolicy,
+    home_dir: Option<&Path>,
+    cache_dir: Option<&Path>,
+    commit_hash: Option<&str>,
+    pending_writes: &mut Vec<PendingCacheWrite>,
+    config: &mut Config,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mode = policy.evaluate(layer, path);
+    let Some(cached_mode) = to_cached_trust_mode(mode) else {
+        let msg = format!(
+            "Ignoring untrusted configuration file '{}': resultant configuration excludes untrusted elements.",
+            path.display()
+        );
+        scrim_warn!("{}", msg);
+        config.warnings.push(msg);
+        return Ok(());
+    };
+
+    let mut import_stack = Vec::new();
+    let loaded = read_config_internal(
+        path,
+        cached_layer,
+        cached_mode,
+        home_dir,
+        &mut import_stack,
+        cache_dir,
+        commit_hash,
+        pending_writes,
+    )?;
+    if cached_mode == CachedTrustMode::Full {
+        policy.extend_workspace_rules(loaded.workspace_rules);
+    }
+    *config = std::mem::take(config).merge(loaded.config);
+    Ok(())
+}
+
 pub fn load_config_internal(
     start_path: &Path,
     home_dir: Option<&Path>,
@@ -921,20 +1068,25 @@ pub fn load_config_internal(
     let mut config = Config::default();
 
     let norm_sys = normalize_lexical_path(system_config_path);
+    let system_exists = system_config_path.exists();
+    let mut policy = TrustPolicy::new(system_exists);
 
     // 1. System-Level Configuration
-    if system_config_path.exists() {
+    if system_exists {
         let mut import_stack = Vec::new();
-        let c = read_config_internal(
+        let loaded = read_config_internal(
             system_config_path,
             CachedConfigLayer::System,
             CachedTrustMode::Full,
+            home_dir,
             &mut import_stack,
             cache_dir,
             commit_hash,
             pending_writes,
         )?;
-        config = config.merge(c);
+        policy.extend_user_rules(loaded.user_rules);
+        policy.extend_workspace_rules(loaded.workspace_rules);
+        config = config.merge(loaded.config);
     }
 
     // 2. User-Level Configuration (XDG Base Directory Specification)
@@ -942,17 +1094,17 @@ pub fn load_config_internal(
     let user_config_path = user_config_dir.join("scrim/scrim.yaml");
     let norm_user = normalize_lexical_path(&user_config_path);
     if norm_user != norm_sys && user_config_path.exists() {
-        let mut import_stack = Vec::new();
-        let c = read_config_internal(
+        load_layer_file_with_trust(
             &user_config_path,
+            ConfigLayer::User,
             CachedConfigLayer::User,
-            CachedTrustMode::Full,
-            &mut import_stack,
+            &mut policy,
+            home_dir,
             cache_dir,
             commit_hash,
             pending_writes,
+            &mut config,
         )?;
-        config = config.merge(c);
     }
 
     // 3. Recursive Search
@@ -978,29 +1130,31 @@ pub fn load_config_internal(
 
     // Reverse so parents are merged before children
     for path in search_paths.into_iter().rev() {
-        let mut import_stack = Vec::new();
-        let c = read_config_internal(
+        load_layer_file_with_trust(
             &path,
+            ConfigLayer::Workspace,
             CachedConfigLayer::Workspace,
-            CachedTrustMode::Full,
-            &mut import_stack,
+            &mut policy,
+            home_dir,
             cache_dir,
             commit_hash,
             pending_writes,
+            &mut config,
         )?;
-        config = config.merge(c);
     }
 
+    config.trust = policy.to_effective_trust_config();
     Ok(config)
 }
 
 pub fn read_config(path: &Path) -> Result<Config, Box<dyn std::error::Error>> {
     let mut import_stack = Vec::new();
     let mut pending = Vec::new();
-    let config = read_config_internal(
+    let loaded = read_config_internal(
         path,
         CachedConfigLayer::Workspace,
         CachedTrustMode::Full,
+        None,
         &mut import_stack,
         None,
         None,
@@ -1009,7 +1163,7 @@ pub fn read_config(path: &Path) -> Result<Config, Box<dyn std::error::Error>> {
     for write in pending {
         write.persist();
     }
-    Ok(config)
+    Ok(loaded.config)
 }
 
 pub fn read_config_with_cache(
@@ -1019,27 +1173,29 @@ pub fn read_config_with_cache(
 ) -> Result<(Config, Vec<PendingCacheWrite>), Box<dyn std::error::Error>> {
     let mut import_stack = Vec::new();
     let mut pending = Vec::new();
-    let config = read_config_internal(
+    let loaded = read_config_internal(
         path,
         CachedConfigLayer::Workspace,
         CachedTrustMode::Full,
+        None,
         &mut import_stack,
         cache_dir,
         commit_hash,
         &mut pending,
     )?;
-    Ok((config, pending))
+    Ok((loaded.config, pending))
 }
 
 fn read_config_internal(
     path: &Path,
     layer: CachedConfigLayer,
     trust_mode: CachedTrustMode,
+    home_dir: Option<&Path>,
     import_stack: &mut Vec<PathBuf>,
     cache_dir: Option<&Path>,
     commit_hash: Option<&str>,
     pending_writes: &mut Vec<PendingCacheWrite>,
-) -> Result<Config, Box<dyn std::error::Error>> {
+) -> Result<LoadedConfig, Box<dyn std::error::Error>> {
     let canonical = path.canonicalize().map_err(|e| {
         format!(
             "Failed to resolve configuration path '{}': {}",
@@ -1096,7 +1252,7 @@ fn read_config_internal(
         }
     }
 
-    let parsed = match parsed_opt {
+    let mut parsed = match parsed_opt {
         Some(p) => p,
         None => {
             let content = match std::fs::read_to_string(path) {
@@ -1109,15 +1265,19 @@ fn read_config_internal(
                     );
                     scrim_warn!("{}", msg);
                     import_stack.pop();
-                    return Ok(Config {
-                        parse_errors: vec![msg],
-                        ..Default::default()
+                    return Ok(LoadedConfig {
+                        config: Config {
+                            parse_errors: vec![msg],
+                            ..Default::default()
+                        },
+                        user_rules: Vec::new(),
+                        workspace_rules: Vec::new(),
                     });
                 }
             };
 
-            let mut p: Config = match serde_yaml::from_str(&content) {
-                Ok(c) => c,
+            let (mut p, excluded_fields) = match parse_yaml_for_trust_mode(&content, trust_mode) {
+                Ok(res) => res,
                 Err(e) => {
                     let msg = format!(
                         "Failed to parse configuration file '{}': {}. Ignoring file.",
@@ -1126,12 +1286,36 @@ fn read_config_internal(
                     );
                     scrim_warn!("{}", msg);
                     import_stack.pop();
-                    return Ok(Config {
-                        parse_errors: vec![msg],
-                        ..Default::default()
+                    return Ok(LoadedConfig {
+                        config: Config {
+                            parse_errors: vec![msg],
+                            ..Default::default()
+                        },
+                        user_rules: Vec::new(),
+                        workspace_rules: Vec::new(),
                     });
                 }
             };
+
+            if !excluded_fields.is_empty() {
+                let msg = format!(
+                    "Configuration file '{}' has 'tools' trust and defines disallowed field(s) ({}). Excluding untrusted elements from resultant configuration.",
+                    path.display(),
+                    excluded_fields.join(", ")
+                );
+                scrim_warn!("{}", msg);
+                p.warnings.push(msg);
+            }
+
+            if layer != CachedConfigLayer::System && !p.trust.user.is_empty() {
+                let msg = format!(
+                    "'trust.user' in '{}' is only valid in the system layer. Ignoring 'trust.user'.",
+                    path.display()
+                );
+                scrim_warn!("{}", msg);
+                p.warnings.push(msg);
+                p.trust.user.clear();
+            }
 
             desugar_file_tools(&mut p, Some(path))?;
 
@@ -1153,8 +1337,39 @@ fn read_config_internal(
         }
     };
 
+    // Defer lexical path normalization unless this `Full`-trusted file actually declares `trust`
+    // rules, avoiding extra path allocations on tool-only imports and `tools`-mode configs.
+    let (self_user_rules, self_workspace_rules) = if trust_mode == CachedTrustMode::Full
+        && (!parsed.trust.user.is_empty() || !parsed.trust.workspace.is_empty())
+    {
+        let norm_path = normalize_lexical_path(path);
+        let logical_dir = match norm_path.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+            _ if norm_path.is_absolute() => PathBuf::from("/"),
+            _ => PathBuf::from("."),
+        };
+        let (u_rules, u_warns) = if layer == CachedConfigLayer::System {
+            compile_trust_rules(&parsed.trust.user, &logical_dir, home_dir, Some(path))
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        let (w_rules, w_warns) =
+            compile_trust_rules(&parsed.trust.workspace, &logical_dir, home_dir, Some(path));
+        for w in u_warns.into_iter().chain(w_warns) {
+            scrim_warn!("{}", w);
+            parsed.warnings.push(w);
+        }
+        (u_rules, w_rules)
+    } else {
+        (Vec::new(), Vec::new())
+    };
+
     let mut before_config = Config::default();
     let mut after_config = Config::default();
+    let mut before_user_rules = Vec::new();
+    let mut after_user_rules = Vec::new();
+    let mut before_workspace_rules = Vec::new();
+    let mut after_workspace_rules = Vec::new();
 
     for import_entry in &parsed.imports {
         let import_path_str = import_entry.path();
@@ -1181,6 +1396,7 @@ fn read_config_internal(
             &target_path,
             layer,
             trust_mode,
+            home_dir,
             import_stack,
             cache_dir,
             commit_hash,
@@ -1188,10 +1404,14 @@ fn read_config_internal(
         )?;
         match import_entry.precedence() {
             ImportPrecedence::Before => {
-                before_config = before_config.merge(imported);
+                before_config = before_config.merge(imported.config);
+                before_user_rules.extend(imported.user_rules);
+                before_workspace_rules.extend(imported.workspace_rules);
             }
             ImportPrecedence::After => {
-                after_config = after_config.merge(imported);
+                after_config = after_config.merge(imported.config);
+                after_user_rules.extend(imported.user_rules);
+                after_workspace_rules.extend(imported.workspace_rules);
             }
         }
     }
@@ -1199,6 +1419,16 @@ fn read_config_internal(
     import_stack.pop();
 
     let current_file_clean = Config {
+        trust: TrustConfig {
+            user: self_user_rules
+                .iter()
+                .map(CompiledTrustRule::to_trust_rule)
+                .collect(),
+            workspace: self_workspace_rules
+                .iter()
+                .map(CompiledTrustRule::to_trust_rule)
+                .collect(),
+        },
         default_platform: None,
         telemetry: parsed.telemetry,
         imports: Vec::new(),
@@ -1207,8 +1437,17 @@ fn read_config_internal(
         parse_errors: parsed.parse_errors,
     };
 
-    let result = before_config.merge(current_file_clean).merge(after_config);
-    Ok(result)
+    let result_config = before_config.merge(current_file_clean).merge(after_config);
+    before_user_rules.extend(self_user_rules);
+    before_user_rules.extend(after_user_rules);
+    before_workspace_rules.extend(self_workspace_rules);
+    before_workspace_rules.extend(after_workspace_rules);
+
+    Ok(LoadedConfig {
+        config: result_config,
+        user_rules: before_user_rules,
+        workspace_rules: before_workspace_rules,
+    })
 }
 
 fn resolve_xdg_base_dir(
@@ -1261,10 +1500,45 @@ pub fn resolve_default_telemetry_log_path(
     resolve_state_dir(xdg_state_env, home_dir).join("telemetry.log")
 }
 
+fn to_cached_trust_rule_mode(mode: TrustMode) -> CachedTrustRuleMode {
+    match mode {
+        TrustMode::Full => CachedTrustRuleMode::Full,
+        TrustMode::Tools => CachedTrustRuleMode::Tools,
+        TrustMode::Untrusted => CachedTrustRuleMode::Untrusted,
+    }
+}
+
+fn from_cached_trust_rule_mode(mode: CachedTrustRuleMode) -> TrustMode {
+    match mode {
+        CachedTrustRuleMode::Full => TrustMode::Full,
+        CachedTrustRuleMode::Tools => TrustMode::Tools,
+        CachedTrustRuleMode::Untrusted => TrustMode::Untrusted,
+    }
+}
+
 impl From<&Config> for CachedFileConfig {
     fn from(cfg: &Config) -> Self {
         Self {
-            trust: CachedTrustConfig::default(),
+            trust: CachedTrustConfig {
+                user: cfg
+                    .trust
+                    .user
+                    .iter()
+                    .map(|r| CachedTrustRule {
+                        mode: to_cached_trust_rule_mode(r.mode),
+                        path: r.path.clone(),
+                    })
+                    .collect(),
+                workspace: cfg
+                    .trust
+                    .workspace
+                    .iter()
+                    .map(|r| CachedTrustRule {
+                        mode: to_cached_trust_rule_mode(r.mode),
+                        path: r.path.clone(),
+                    })
+                    .collect(),
+            },
             telemetry: CachedTelemetryConfig {
                 file: cfg
                     .telemetry
@@ -1329,6 +1603,26 @@ impl From<&Config> for CachedFileConfig {
 impl From<CachedFileConfig> for Config {
     fn from(cached: CachedFileConfig) -> Self {
         Self {
+            trust: TrustConfig {
+                user: cached
+                    .trust
+                    .user
+                    .into_iter()
+                    .map(|r| TrustRule {
+                        mode: from_cached_trust_rule_mode(r.mode),
+                        path: r.path,
+                    })
+                    .collect(),
+                workspace: cached
+                    .trust
+                    .workspace
+                    .into_iter()
+                    .map(|r| TrustRule {
+                        mode: from_cached_trust_rule_mode(r.mode),
+                        path: r.path,
+                    })
+                    .collect(),
+            },
             default_platform: None,
             telemetry: TelemetryConfig {
                 file: cached

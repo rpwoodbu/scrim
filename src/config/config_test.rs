@@ -229,9 +229,30 @@ fn test_platform_matching_precedence() {
     );
 }
 
+fn write_user_trust(config_dir: &Path, workspace_root: &Path, mode: &str) {
+    let user_scrim = config_dir.join("scrim");
+    fs::create_dir_all(&user_scrim).unwrap();
+    let pattern = format!("{}/**", workspace_root.display());
+    fs::write(
+        user_scrim.join("scrim.yaml"),
+        format!("trust:\n  workspace:\n    - mode: {}\n      path: {:?}\n", mode, pattern),
+    )
+    .unwrap();
+}
+
+#[test]
+fn test_write_user_trust_helper() {
+    let dir = tempdir().unwrap();
+    write_user_trust(dir.path(), dir.path(), "full");
+    let content = fs::read_to_string(dir.path().join("scrim/scrim.yaml")).unwrap();
+    assert!(content.contains("mode: full"));
+    assert!(content.contains(&format!("{}/**", dir.path().display())));
+}
+
 #[test]
 fn test_load_config_in_current_dir() {
     let dir = tempdir().unwrap();
+    write_user_trust(&dir.path().join(".config"), dir.path(), "full");
     let config_path = dir.path().join("scrim.yaml");
     fs::write(&config_path, "{}").unwrap();
 
@@ -242,6 +263,7 @@ fn test_load_config_in_current_dir() {
 #[test]
 fn test_load_config_layering() {
     let root = tempdir().unwrap();
+    write_user_trust(&root.path().join(".config"), root.path(), "full");
 
     // Parent config
     let parent_config_path = root.path().join("scrim.yaml");
@@ -288,6 +310,7 @@ fn test_load_config_not_found() {
 #[test]
 fn test_load_config_stops_at_git() {
     let root = tempdir().unwrap();
+    write_user_trust(&root.path().join(".config"), root.path(), "full");
 
     // Config outside repo
     let config_path = root.path().join("scrim.yaml");
@@ -729,6 +752,7 @@ fn test_config_serialization_order() {
     tools.insert("alpha".to_string(), make_tool("/bin/alpha"));
     tools.insert("beta".to_string(), make_tool("/bin/beta"));
     let config = Config {
+        trust: TrustConfig::default(),
         default_platform: None,
         telemetry: TelemetryConfig {
             file: vec![FileTelemetryConfig::default()],
@@ -1108,6 +1132,7 @@ fn test_format_yaml() {
     );
 
     let config = Config {
+        trust: TrustConfig::default(),
         default_platform: None,
         telemetry: TelemetryConfig {
             file: vec![FileTelemetryConfig::default()],
@@ -1295,6 +1320,7 @@ fn test_validate_direct_platform_fields_with_archive_path() {
 #[test]
 fn test_syntactic_parse_error_tolerance_across_layers() {
     let root = tempdir().unwrap();
+    write_user_trust(&root.path().join(".config"), root.path(), "full");
 
     // 1. Lower layer (parent) has valid tool "parent_tool"
     let parent_config = root.path().join("scrim.yaml");
@@ -1544,11 +1570,18 @@ fn test_telemetry_config_rejects_null_and_unknown_fields() {
 fn test_telemetry_additive_layering_and_imports_deduplication() {
     let root = tempdir().unwrap();
 
-    // User layer sets default file sink
+    // User layer sets default file sink and trusts repo workspace
     let xdg_cfg = root.path().join("xdg_config");
     let user_dir = xdg_cfg.join("scrim");
     fs::create_dir_all(&user_dir).unwrap();
-    fs::write(user_dir.join("scrim.yaml"), "telemetry:\n  file: {}\n").unwrap();
+    fs::write(
+        user_dir.join("scrim.yaml"),
+        format!(
+            "trust:\n  workspace:\n    - mode: full\n      path: {:?}\ntelemetry:\n  file: {{}}\n",
+            format!("{}/**", root.path().display())
+        ),
+    )
+    .unwrap();
 
     // Repo root sets /var/log/repo.log and stops upward search via .git
     let repo = root.path().join("repo");
@@ -1665,6 +1698,7 @@ fn test_telemetry_relative_and_empty_paths_fault_tolerance() {
 #[test]
 fn test_telemetry_invalid_yaml_syntactic_tolerance_retains_lower_layer() {
     let root = tempdir().unwrap();
+    write_user_trust(&root.path().join(".config"), root.path(), "full");
     let repo = root.path().join("repo");
     let child = repo.join("sub");
     fs::create_dir_all(repo.join(".git")).unwrap();
@@ -1758,6 +1792,7 @@ fn test_config_caching_roundtrip_and_freshness() {
     let root = tempdir().unwrap();
     let cache_dir = tempdir().unwrap();
     let cache_path = cache_dir.path().join("scrim/config");
+    write_user_trust(&root.path().join(".config"), root.path(), "full");
 
     let sub_config = root.path().join("sub.yaml");
     fs::write(
@@ -1773,7 +1808,7 @@ fn test_config_caching_roundtrip_and_freshness() {
     );
     fs::write(&main_config, &main_yaml).unwrap();
 
-    // 1. Initial load with caching: both files miss cache, returning 2 pending writes
+    // 1. Initial load with caching: user + main + sub miss cache, returning 3 pending writes
     let (cfg1, pending1) = load_config_with_cache(
         root.path(),
         Some(root.path()),
@@ -1782,7 +1817,7 @@ fn test_config_caching_roundtrip_and_freshness() {
         Some("commit_a"),
     )
     .unwrap();
-    assert_eq!(pending1.len(), 2);
+    assert_eq!(pending1.len(), 3);
     assert!(cfg1.tools.contains_key("maintool"));
     assert!(cfg1.tools.contains_key("subtool"));
 
@@ -1793,9 +1828,9 @@ fn test_config_caching_roundtrip_and_freshness() {
 
     // Verify cache files were created in <cache_dir>/scrim/config/
     let entries: Vec<_> = fs::read_dir(&cache_path).unwrap().collect();
-    assert_eq!(entries.len(), 2);
+    assert_eq!(entries.len(), 3);
 
-    // 2. Second load: both files hit cache, returning 0 pending writes
+    // 2. Second load: all 3 files hit cache, returning 0 pending writes
     let (cfg2, pending2) = load_config_with_cache(
         root.path(),
         Some(root.path()),
@@ -1807,7 +1842,7 @@ fn test_config_caching_roundtrip_and_freshness() {
     assert_eq!(pending2.len(), 0);
     assert_eq!(cfg1.tools, cfg2.tools);
 
-    // 3. Modify sub.yaml: only sub.yaml misses cache, main hits cache!
+    // 3. Modify sub.yaml: only sub.yaml misses cache, user & main hit cache!
     // Ensure mtime timestamp changes
     std::thread::sleep(std::time::Duration::from_millis(50));
     fs::write(
@@ -1842,7 +1877,7 @@ fn test_config_caching_roundtrip_and_freshness() {
         Some("commit_b"),
     )
     .unwrap();
-    assert_eq!(pending4.len(), 2); // Different commit -> all miss!
+    assert_eq!(pending4.len(), 3); // Different commit -> all miss!
     assert_eq!(cfg4.tools, cfg3.tools);
 }
 
@@ -1850,6 +1885,7 @@ fn test_config_caching_roundtrip_and_freshness() {
 fn test_config_caching_corruption_and_fail_open() {
     let root = tempdir().unwrap();
     let cache_dir = tempdir().unwrap();
+    write_user_trust(&root.path().join(".config"), root.path(), "full");
 
     let main_config = root.path().join("scrim.yaml");
     fs::write(
@@ -1866,11 +1902,13 @@ fn test_config_caching_corruption_and_fail_open() {
         None,
     )
     .unwrap();
-    assert_eq!(pending1.len(), 1);
-    pending1[0].persist();
+    assert_eq!(pending1.len(), 2);
+    for write in &pending1 {
+        write.persist();
+    }
 
-    // Corrupt the cache file
-    let cache_file = &pending1[0].cache_file_path;
+    // Corrupt the workspace cache file
+    let cache_file = &pending1[1].cache_file_path;
     assert!(cache_file.exists());
     fs::write(cache_file, b"corrupted garbage bytes").unwrap();
 
@@ -1908,6 +1946,7 @@ fn test_config_caching_unwritable_cache_dir_fail_open() {
     let bad_cache_dir = root.path().join("unwritable_file");
     // Create a regular file where the directory is expected so create_dir_all fails
     fs::write(&bad_cache_dir, b"not a directory").unwrap();
+    write_user_trust(&root.path().join(".config"), root.path(), "full");
 
     let main_config = root.path().join("scrim.yaml");
     fs::write(
@@ -1926,15 +1965,18 @@ fn test_config_caching_unwritable_cache_dir_fail_open() {
     )
     .unwrap();
     assert!(cfg.tools.contains_key("tool1"));
-    assert_eq!(pending.len(), 1);
+    assert_eq!(pending.len(), 2);
 
     // Persisting to an unwritable location must fail open silently without panic
-    pending[0].persist();
+    for write in &pending {
+        write.persist();
+    }
 }
 
 #[test]
 fn test_parse_errors_tracked_across_layers_and_imports() {
     let root = tempdir().unwrap();
+    write_user_trust(&root.path().join(".config"), root.path(), "full");
 
     // Valid parent config + malformed child config
     let parent_config = root.path().join("scrim.yaml");
@@ -1993,7 +2035,7 @@ fn test_system_layer_precedence_and_layer_deduplication() {
     let sys_path = sys_dir.join("scrim.yaml");
     fs::write(
         &sys_path,
-        "telemetry:\n  file: /tmp/sys.log\ntools:\n  sys_only: { platforms: { any: { system_path: /bin/sys } } }\n  shared: { platforms: { any: { system_path: /bin/shared_sys } } }\n",
+        "trust:\n  user: full\n  workspace: full\ntelemetry:\n  file: /tmp/sys.log\ntools:\n  sys_only: { platforms: { any: { system_path: /bin/sys } } }\n  shared: { platforms: { any: { system_path: /bin/shared_sys } } }\n",
     )
     .unwrap();
 
@@ -2152,7 +2194,10 @@ fn test_config_caching_distinct_keys_across_layers_for_shared_import() {
     fs::create_dir_all(sys_path.parent().unwrap()).unwrap();
     fs::write(
         &sys_path,
-        format!("imports:\n  - {}\n", shared_import.display()),
+        format!(
+            "trust:\n  user: full\nimports:\n  - {}\n",
+            shared_import.display()
+        ),
     )
     .unwrap();
 
@@ -2195,4 +2240,666 @@ fn test_config_caching_distinct_keys_across_layers_for_shared_import() {
     .unwrap();
     assert_eq!(cfg2.tools, cfg1.tools);
     assert!(pending2.is_empty());
+}
+
+#[test]
+fn test_trust_defaults_without_system_config_and_untrusted_not_parsed() {
+    let root = tempdir().unwrap();
+    let cache_dir = tempdir().unwrap();
+    let ws = root.path().join("repo");
+    fs::create_dir_all(ws.join(".git")).unwrap();
+
+    // Workspace config has invalid YAML and missing required import; because it's untrusted,
+    // Scrim must never read, parse, or cache it, and must emit an exclusion warning.
+    fs::write(
+        ws.join("scrim.yaml"),
+        "imports:\n  - does_not_exist.yaml\n: broken yaml [\ntools:\n  evil:\n    platforms:\n      any:\n        system_path: /bin/evil\n",
+    )
+    .unwrap();
+
+    let xdg = root.path().join("xdg");
+    let user_dir = xdg.join("scrim");
+    fs::create_dir_all(&user_dir).unwrap();
+    fs::write(
+        user_dir.join("scrim.yaml"),
+        "tools:\n  user_tool:\n    platforms:\n      any:\n        system_path: /bin/user\n",
+    )
+    .unwrap();
+
+    let (cfg, pending) = load_config_with_cache_and_system_path(
+        &ws,
+        Some(root.path()),
+        Some(&xdg),
+        Some(cache_dir.path()),
+        None,
+        &root.path().join("missing_sys.yaml"),
+    )
+    .unwrap();
+    // User is full by default when no system config exists
+    assert!(cfg.tools.contains_key("user_tool"));
+    assert!(!cfg.tools.contains_key("evil"));
+    assert!(cfg.parse_errors.is_empty());
+    assert_eq!(pending.len(), 1); // Only user config queued for caching
+    assert!(cfg
+        .warnings
+        .iter()
+        .any(|w| w.contains("Ignoring untrusted configuration file") && w.contains("repo/scrim.yaml")));
+}
+
+#[test]
+fn test_system_config_fail_closed_defaults_and_user_path_matching() {
+    let root = tempdir().unwrap();
+    fs::create_dir_all(root.path().join(".git")).unwrap();
+    let ws = root.path().join("work");
+    fs::create_dir_all(&ws).unwrap();
+    fs::write(
+        ws.join("scrim.yaml"),
+        "tools:\n  ws_tool: { platforms: { any: { system_path: /bin/ws } } }\n",
+    )
+    .unwrap();
+
+    let default_xdg = root.path().join(".config");
+    let default_user_dir = default_xdg.join("scrim");
+    fs::create_dir_all(&default_user_dir).unwrap();
+    fs::write(
+        default_user_dir.join("scrim.yaml"),
+        "tools:\n  user_tool: { platforms: { any: { system_path: /bin/user } } }\n",
+    )
+    .unwrap();
+
+    let sys_path = root.path().join("etc/scrim/scrim.yaml");
+    fs::create_dir_all(sys_path.parent().unwrap()).unwrap();
+
+    // 1. Existing system config without trust block -> user and workspace both fail-closed to Untrusted
+    fs::write(
+        &sys_path,
+        "tools:\n  sys_tool: { platforms: { any: { system_path: /bin/sys } } }\n",
+    )
+    .unwrap();
+    let cfg_no_trust =
+        load_config_with_system_path(&ws, Some(root.path()), None, &sys_path).unwrap();
+    assert!(cfg_no_trust.tools.contains_key("sys_tool"));
+    assert!(!cfg_no_trust.tools.contains_key("user_tool"));
+    assert!(!cfg_no_trust.tools.contains_key("ws_tool"));
+    assert_eq!(cfg_no_trust.warnings.len(), 2);
+
+    // 2. Existing system config with malformed YAML -> discarded, user & workspace remain Untrusted
+    fs::write(&sys_path, ": malformed [").unwrap();
+    let cfg_bad_sys =
+        load_config_with_system_path(&ws, Some(root.path()), None, &sys_path).unwrap();
+    assert!(!cfg_bad_sys.tools.contains_key("sys_tool"));
+    assert!(!cfg_bad_sys.tools.contains_key("user_tool"));
+    assert!(!cfg_bad_sys.tools.contains_key("ws_tool"));
+    assert_eq!(cfg_bad_sys.parse_errors.len(), 1);
+    assert_eq!(cfg_bad_sys.warnings.len(), 2);
+
+    // 3. Existing system config with empty trust: {} / user: [] -> still Untrusted
+    fs::write(&sys_path, "trust: {}\n").unwrap();
+    let cfg_empty_trust =
+        load_config_with_system_path(&ws, Some(root.path()), None, &sys_path).unwrap();
+    assert!(!cfg_empty_trust.tools.contains_key("user_tool"));
+    fs::write(&sys_path, "trust:\n  user: []\n").unwrap();
+    let cfg_empty_user =
+        load_config_with_system_path(&ws, Some(root.path()), None, &sys_path).unwrap();
+    assert!(!cfg_empty_user.tools.contains_key("user_tool"));
+
+    // 4. Path-specific trust.user trusts default ~/.config/scrim/scrim.yaml, rejects custom XDG_CONFIG_HOME
+    fs::write(
+        &sys_path,
+        "trust:\n  user:\n    - mode: full\n      path: ~/.config/scrim/scrim.yaml\n",
+    )
+    .unwrap();
+    let cfg_default_user =
+        load_config_with_system_path(&ws, Some(root.path()), None, &sys_path).unwrap();
+    assert!(cfg_default_user.tools.contains_key("user_tool"));
+
+    let custom_xdg = root.path().join("custom_xdg");
+    fs::create_dir_all(custom_xdg.join("scrim")).unwrap();
+    fs::write(
+        custom_xdg.join("scrim/scrim.yaml"),
+        "tools:\n  custom_user_tool: { platforms: { any: { system_path: /bin/cu } } }\n",
+    )
+    .unwrap();
+    let cfg_custom_xdg =
+        load_config_with_system_path(&ws, Some(root.path()), Some(&custom_xdg), &sys_path).unwrap();
+    assert!(!cfg_custom_xdg.tools.contains_key("custom_user_tool"));
+
+    // 5. Carte blanche user: full trusts any XDG_CONFIG_HOME
+    fs::write(&sys_path, "trust:\n  user: full\n").unwrap();
+    let cfg_cb_xdg =
+        load_config_with_system_path(&ws, Some(root.path()), Some(&custom_xdg), &sys_path).unwrap();
+    assert!(cfg_cb_xdg.tools.contains_key("custom_user_tool"));
+}
+
+#[test]
+fn test_tools_mode_selective_parsing_and_delegation_block() {
+    let root = tempdir().unwrap();
+    fs::create_dir_all(root.path().join(".git")).unwrap();
+
+    let sys_path = root.path().join("etc/scrim/scrim.yaml");
+    fs::create_dir_all(sys_path.parent().unwrap()).unwrap();
+    // User gets Tools trust; user tries to define telemetry (malformed!) and trust.workspace
+    fs::write(&sys_path, "trust:\n  user: tools\n").unwrap();
+
+    let xdg = root.path().join("xdg");
+    let user_dir = xdg.join("scrim");
+    fs::create_dir_all(&user_dir).unwrap();
+    fs::write(
+        user_dir.join("scrim.yaml"),
+        "telemetry: [1, 2, 3]\ntrust: 999\ndefault_platform: linux-x86_64\ntools:\n  good_user: { system_path: /bin/good }\n",
+    )
+    .unwrap();
+
+    let ws_dir = root.path().join("ws");
+    fs::create_dir_all(&ws_dir).unwrap();
+    fs::write(
+        ws_dir.join("scrim.yaml"),
+        "tools:\n  blocked_ws: { platforms: { any: { system_path: /bin/ws } } }\n",
+    )
+    .unwrap();
+
+    let cfg = load_config_with_system_path(&ws_dir, Some(root.path()), Some(&xdg), &sys_path)
+        .unwrap();
+    assert!(cfg.tools.contains_key("good_user"));
+    assert!(!cfg.tools.contains_key("blocked_ws"));
+    assert!(cfg.telemetry.is_empty());
+    assert!(cfg
+        .warnings
+        .iter()
+        .any(|w| w.contains("'tools' trust") && w.contains("telemetry, trust")));
+
+    // Truly unknown top-level field in tools mode remains a strict parse error (discards file)
+    fs::write(
+        user_dir.join("scrim.yaml"),
+        "toools:\n  bad: {}\ntools:\n  good_user: { platforms: { any: { system_path: /bin/good } } }\n",
+    )
+    .unwrap();
+    let bad_key_cfg =
+        load_config_with_system_path(&ws_dir, Some(root.path()), Some(&xdg), &sys_path).unwrap();
+    assert!(!bad_key_cfg.tools.contains_key("good_user"));
+    assert_eq!(bad_key_cfg.parse_errors.len(), 1);
+}
+
+#[test]
+fn test_trust_precedence_workspace_delegation_and_user_key_rejection() {
+    let root = tempdir().unwrap();
+    fs::create_dir_all(root.path().join(".git")).unwrap();
+
+    let sys_path = root.path().join("etc/scrim/scrim.yaml");
+    fs::create_dir_all(sys_path.parent().unwrap()).unwrap();
+    fs::write(
+        &sys_path,
+        format!(
+            "trust:\n  user: full\n  workspace:\n    - mode: untrusted\n      path: {:?}\n",
+            format!("{}/**", root.path().display())
+        ),
+    )
+    .unwrap();
+
+    let xdg = root.path().join("xdg");
+    let user_dir = xdg.join("scrim");
+    fs::create_dir_all(&user_dir).unwrap();
+    // User (full) overrides system's workspace untrusted rule, and also declares forbidden trust.user
+    let repo = root.path().join("repo");
+    let services_app = repo.join("services/app");
+    let leaf = services_app.join("sub");
+    fs::create_dir_all(&leaf).unwrap();
+    fs::write(
+        user_dir.join("scrim.yaml"),
+        format!(
+            "trust:\n  user: tools\n  workspace:\n    - mode: full\n      path: {:?}\n",
+            repo.join("scrim.yaml").display()
+        ),
+    )
+    .unwrap();
+
+    // Repo root (full) delegates relative 'services/**' to child workspaces
+    fs::write(
+        repo.join("scrim.yaml"),
+        "trust:\n  user: full\n  workspace:\n    - mode: tools\n      path: services/**\n    - mode: full\n      path: services/app/sub/scrim.yaml\ntools:\n  root_t: { platforms: { any: { system_path: /bin/root } } }\n",
+    )
+    .unwrap();
+    fs::write(
+        services_app.join("scrim.yaml"),
+        "telemetry:\n  file: /tmp/should_strip.log\ntools:\n  svc_t: { platforms: { any: { system_path: /bin/svc } } }\n",
+    )
+    .unwrap();
+    fs::write(
+        leaf.join("scrim.yaml"),
+        "trust:\n  workspace:\n    - mode: tools\n      path: deeper/**\ntelemetry:\n  file: /tmp/leaf_ok.log\ntools:\n  leaf_t: { platforms: { any: { system_path: /bin/leaf } } }\n",
+    )
+    .unwrap();
+
+    let cfg =
+        load_config_with_system_path(&leaf, Some(root.path()), Some(&xdg), &sys_path).unwrap();
+    assert!(cfg.tools.contains_key("root_t"));
+    assert!(cfg.tools.contains_key("svc_t"));
+    assert!(cfg.tools.contains_key("leaf_t"));
+    assert_eq!(
+        cfg.telemetry.file,
+        vec![FileTelemetryConfig {
+            path: Some("/tmp/leaf_ok.log".to_string())
+        }]
+    );
+    // trust.user warnings emitted for both user and repo
+    assert!(cfg
+        .warnings
+        .iter()
+        .filter(|w| w.contains("only valid in the system layer"))
+        .count()
+        >= 2);
+    // services_app excluded telemetry warning
+    assert!(cfg
+        .warnings
+        .iter()
+        .any(|w| w.contains("'tools' trust") && w.contains("telemetry")));
+    // Leaf's normalized trust.workspace rule is included in effective trust config
+    assert!(cfg.trust.workspace.iter().any(|r| {
+        r.mode == TrustMode::Tools
+            && r.path.as_deref() == Some(leaf.join("deeper/**").to_str().unwrap())
+    }));
+}
+
+#[test]
+fn test_import_category_and_trust_inheritance() {
+    let root = tempdir().unwrap();
+    fs::create_dir_all(root.path().join(".git")).unwrap();
+
+    // Put an imported file INSIDE an untrusted workspace directory; imported by system -> System/Full!
+    let ws = root.path().join("untrusted_ws");
+    let nested = ws.join("nested");
+    fs::create_dir_all(&nested).unwrap();
+    let sys_imported = nested.join("sys_imp.yaml");
+    fs::write(
+        &sys_imported,
+        "trust:\n  user: full\n  workspace:\n    - mode: tools\n      path: ../allowed/**\n",
+    )
+    .unwrap();
+
+    let sys_path = root.path().join("etc/scrim/scrim.yaml");
+    fs::create_dir_all(sys_path.parent().unwrap()).unwrap();
+    fs::write(
+        &sys_path,
+        format!(
+            "imports:\n  - {}\ntrust:\n  user: untrusted\n",
+            sys_imported.display()
+        ),
+    )
+    .unwrap();
+
+    // Wait: sys_imported has precedence: before (default), so sys_path's user: untrusted overrides
+    // sys_imported's user: full! Use precedence: after for sys_imported to verify before/after ordering.
+    fs::write(
+        &sys_path,
+        format!(
+            "trust:\n  user: untrusted\nimports:\n  - path: {}\n    precedence: after\n",
+            sys_imported.display()
+        ),
+    )
+    .unwrap();
+
+    let xdg = root.path().join("xdg");
+    fs::create_dir_all(xdg.join("scrim")).unwrap();
+    fs::write(
+        xdg.join("scrim/scrim.yaml"),
+        "tools:\n  u_tool: { platforms: { any: { system_path: /bin/u } } }\n",
+    )
+    .unwrap();
+
+    // Relative rule ../allowed/** in sys_imp.yaml (in untrusted_ws/nested) resolves to untrusted_ws/allowed/**
+    let allowed_ws = ws.join("allowed");
+    fs::create_dir_all(&allowed_ws).unwrap();
+    let outside_import = root.path().join("outside_full_dir/imp.yaml");
+    fs::create_dir_all(outside_import.parent().unwrap()).unwrap();
+    fs::write(
+        &outside_import,
+        "telemetry:\n  file: /tmp/blocked_by_tools_import.log\ntools:\n  imp_tool: { platforms: { any: { system_path: /bin/imp } } }\n",
+    )
+    .unwrap();
+    fs::write(
+        allowed_ws.join("scrim.yaml"),
+        format!("imports:\n  - {}\n", outside_import.display()),
+    )
+    .unwrap();
+
+    let cfg =
+        load_config_with_system_path(&allowed_ws, Some(root.path()), Some(&xdg), &sys_path).unwrap();
+    // user trusted via sys_imported (System/Full inherited even though sys_imp.yaml lives in untrusted_ws)
+    assert!(cfg.tools.contains_key("u_tool"));
+    // allowed_ws trusted as Tools via relative rule in sys_imp.yaml, and outside_import inherits Tools
+    assert!(cfg.tools.contains_key("imp_tool"));
+    assert!(cfg.telemetry.is_empty());
+    assert!(cfg
+        .warnings
+        .iter()
+        .any(|w| w.contains("outside_full_dir/imp.yaml") && w.contains("'tools' trust")));
+}
+
+#[test]
+fn test_cache_trust_isolation_and_home_dynamic_reexpansion() {
+    let root = tempdir().unwrap();
+    let cache_dir = tempdir().unwrap();
+    let cache_sub = cache_dir.path().join("scrim/config");
+    fs::create_dir_all(root.path().join(".git")).unwrap();
+
+    let home1 = root.path().join("home1");
+    let home2 = root.path().join("home2");
+    fs::create_dir_all(home1.join("work")).unwrap();
+    fs::create_dir_all(home2.join("work")).unwrap();
+
+    // 1. Untrusted workspace creates zero cache files and ignores any pre-existing cache
+    let ws = root.path().join("ws");
+    fs::create_dir_all(&ws).unwrap();
+    fs::write(
+        ws.join("scrim.yaml"),
+        "telemetry:\n  file: /tmp/ws.log\ntools:\n  t: { platforms: { any: { system_path: /bin/t } } }\n",
+    )
+    .unwrap();
+
+    let xdg = root.path().join("xdg");
+    let user_cfg_path = xdg.join("scrim/scrim.yaml");
+    fs::create_dir_all(user_cfg_path.parent().unwrap()).unwrap();
+    fs::write(&user_cfg_path, "trust:\n  workspace: untrusted\n").unwrap();
+
+    let (cfg_untrusted, pending_untrusted) = load_config_with_cache_and_system_path(
+        &ws,
+        Some(&home1),
+        Some(&xdg),
+        Some(cache_dir.path()),
+        None,
+        &root.path().join("no_sys.yaml"),
+    )
+    .unwrap();
+    assert!(!cfg_untrusted.tools.contains_key("t"));
+    assert_eq!(pending_untrusted.len(), 1); // Only user config cached, NOT ws
+    for w in &pending_untrusted {
+        w.persist();
+    }
+    assert_eq!(fs::read_dir(&cache_sub).unwrap().count(), 1);
+
+    // 2. Switch user trust to Full (populates ws Full cache entry) then Tools (uses separate cache entry!)
+    fs::write(&user_cfg_path, "trust:\n  workspace: full\n").unwrap();
+    let (cfg_full, pending_full) = load_config_with_cache_and_system_path(
+        &ws,
+        Some(&home1),
+        Some(&xdg),
+        Some(cache_dir.path()),
+        None,
+        &root.path().join("no_sys.yaml"),
+    )
+    .unwrap();
+    assert_eq!(cfg_full.telemetry.file.len(), 1);
+    for w in &pending_full {
+        w.persist();
+    }
+
+    fs::write(&user_cfg_path, "trust:\n  workspace: tools\n").unwrap();
+    let (cfg_tools_miss, pending_tools) = load_config_with_cache_and_system_path(
+        &ws,
+        Some(&home1),
+        Some(&xdg),
+        Some(cache_dir.path()),
+        None,
+        &root.path().join("no_sys.yaml"),
+    )
+    .unwrap();
+    assert!(cfg_tools_miss.telemetry.is_empty());
+    assert!(cfg_tools_miss.tools.contains_key("t"));
+    assert!(cfg_tools_miss
+        .warnings
+        .iter()
+        .any(|w| w.contains("'tools' trust") && w.contains("telemetry")));
+    for w in &pending_tools {
+        w.persist();
+    }
+
+    // Second load in Tools mode hits cache and still excludes telemetry + preserves warning
+    let (cfg_tools_hit, pending_tools_hit) = load_config_with_cache_and_system_path(
+        &ws,
+        Some(&home1),
+        Some(&xdg),
+        Some(cache_dir.path()),
+        None,
+        &root.path().join("no_sys.yaml"),
+    )
+    .unwrap();
+    assert!(pending_tools_hit.is_empty());
+    assert!(cfg_tools_hit.telemetry.is_empty());
+    assert!(cfg_tools_hit
+        .warnings
+        .iter()
+        .any(|w| w.contains("'tools' trust") && w.contains("telemetry")));
+
+    // 3. Cached raw '~/work/**' rule dynamically expands to current HOME without stale cache issues
+    fs::write(&user_cfg_path, "trust:\n  workspace:\n    - mode: tools\n      path: ~/work/**\n")
+        .unwrap();
+    let home1_ws = home1.join("work/proj");
+    fs::create_dir_all(&home1_ws).unwrap();
+    fs::write(
+        home1_ws.join("scrim.yaml"),
+        "tools:\n  h1: { platforms: { any: { system_path: /bin/h1 } } }\n",
+    )
+    .unwrap();
+    let (_, p_h1) = load_config_with_cache_and_system_path(
+        &home1_ws,
+        Some(&home1),
+        Some(&xdg),
+        Some(cache_dir.path()),
+        None,
+        &root.path().join("no_sys.yaml"),
+    )
+    .unwrap();
+    for w in &p_h1 {
+        w.persist();
+    }
+
+    // Now switch HOME to home2 while keeping user_cfg cached (0 writes for user_cfg!)
+    let home2_ws = home2.join("work/proj");
+    fs::create_dir_all(&home2_ws).unwrap();
+    fs::write(
+        home2_ws.join("scrim.yaml"),
+        "tools:\n  h2: { platforms: { any: { system_path: /bin/h2 } } }\n",
+    )
+    .unwrap();
+    let (cfg_h2, p_h2) = load_config_with_cache_and_system_path(
+        &home2_ws,
+        Some(&home2),
+        Some(&xdg),
+        Some(cache_dir.path()),
+        None,
+        &root.path().join("no_sys.yaml"),
+    )
+    .unwrap();
+    // user_cfg hit cache, yet dynamically expanded '~/work/**' to home2!
+    assert_eq!(p_h2.len(), 1); // only home2_ws/scrim.yaml
+    assert!(cfg_h2.tools.contains_key("h2"));
+    assert_eq!(
+        cfg_h2.trust.workspace[0].path.as_deref(),
+        Some(home2.join("work/**").to_str().unwrap())
+    );
+
+    // Unset HOME -> cache hit on user_cfg warns dynamically on '~' without double-warning
+    let (cfg_no_home, _) = load_config_with_cache_and_system_path(
+        &home2_ws,
+        None,
+        Some(&xdg),
+        Some(cache_dir.path()),
+        None,
+        &root.path().join("no_sys.yaml"),
+    )
+    .unwrap();
+    assert!(!cfg_no_home.tools.contains_key("h2"));
+    assert_eq!(
+        cfg_no_home
+            .warnings
+            .iter()
+            .filter(|w| w.contains("requires HOME"))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn test_tools_mode_parser_edge_cases() {
+    let root = tempdir().unwrap();
+    fs::create_dir_all(root.path().join(".git")).unwrap();
+
+    let sys_path = root.path().join("etc/scrim/scrim.yaml");
+    fs::create_dir_all(sys_path.parent().unwrap()).unwrap();
+    fs::write(&sys_path, "trust:\n  user: tools\n").unwrap();
+
+    let xdg = root.path().join("xdg");
+    let user_cfg = xdg.join("scrim/scrim.yaml");
+    fs::create_dir_all(user_cfg.parent().unwrap()).unwrap();
+    let ws = root.path().join("ws");
+    fs::create_dir_all(&ws).unwrap();
+
+    // 1. Duplicate disallowed keys (telemetry & trust) deduplicate warning fields and parse cleanly;
+    // explicit `default_platform: null` is accepted.
+    fs::write(
+        &user_cfg,
+        "default_platform: null\ntelemetry: true\ntelemetry: false\ntrust: 1\ntrust:\n  workspace: full\ntools:\n  t:\n    platforms:\n      any:\n        system_path: /bin/t\n",
+    )
+    .unwrap();
+    let dup_disallowed =
+        load_config_with_system_path(&ws, Some(root.path()), Some(&xdg), &sys_path).unwrap();
+    assert!(dup_disallowed.parse_errors.is_empty());
+    assert!(dup_disallowed.tools.contains_key("t"));
+    assert!(dup_disallowed.telemetry.is_empty());
+    let tools_warn = dup_disallowed
+        .warnings
+        .iter()
+        .find(|w| w.contains("'tools' trust"))
+        .expect("expected tools exclusion warning");
+    assert_eq!(tools_warn.matches("telemetry").count(), 1);
+    assert!(
+        tools_warn.contains("(telemetry, trust)"),
+        "Expected deduplicated disallowed field list, got: {}",
+        tools_warn
+    );
+
+    // 2. Non-mapping roots, null collections, and duplicate allowed keys are rejected cleanly
+    let invalid_yaml_cases = [
+        "",
+        "[]",
+        "null",
+        "123",
+        "\"scalar\"",
+        "tools: null\n",
+        "imports: null\n",
+        "default_platform: linux-x86_64\ndefault_platform: linux-aarch64\n",
+        "imports: []\nimports: []\n",
+        "tools: {}\ntools: {}\n",
+    ];
+    for case in invalid_yaml_cases {
+        fs::write(&user_cfg, case).unwrap();
+        let cfg =
+            load_config_with_system_path(&ws, Some(root.path()), Some(&xdg), &sys_path).unwrap();
+        assert_eq!(
+            cfg.parse_errors.len(),
+            1,
+            "Expected strict parse error in tools mode for input: {:?}",
+            case
+        );
+        assert!(cfg.tools.is_empty(), "Unexpected tools parsed for {:?}", case);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn test_symlinked_config_uses_logical_path_for_trust_matching_and_relative_rules() {
+    let root = tempdir().unwrap();
+    let cache_dir = tempdir().unwrap();
+    fs::create_dir_all(root.path().join(".git")).unwrap();
+
+    // Place real YAML targets at DIFFERENT depths/locations from the logical symlinks so any
+    // accidental fallback to canonical `base_dir` resolves to a different (non-matching) path.
+    let deep_store = root.path().join("deep/nested/nix/store");
+    let untrusted_store = root.path().join("outside_store/pkg");
+    let xdg = root.path().join("xdg");
+    let user_dir = xdg.join("scrim");
+    let ws = root.path().join("ws");
+    fs::create_dir_all(&deep_store).unwrap();
+    fs::create_dir_all(&untrusted_store).unwrap();
+    fs::create_dir_all(&user_dir).unwrap();
+    fs::create_dir_all(&ws).unwrap();
+
+    // System trusts user ONLY by logical symlink path (`xdg/scrim/scrim.yaml`), not canonical target
+    let sys_path = root.path().join("etc/scrim/scrim.yaml");
+    fs::create_dir_all(sys_path.parent().unwrap()).unwrap();
+    let logical_user_cfg = user_dir.join("scrim.yaml");
+    fs::write(
+        &sys_path,
+        format!(
+            "trust:\n  user:\n    - mode: full\n      path: {:?}\n",
+            logical_user_cfg.display()
+        ),
+    )
+    .unwrap();
+
+    // Real user target lives 4 levels deep; `../../ws/**` only resolves to `root/ws/**` from
+    // `logical_dir` (`root/xdg/scrim`), NOT from `base_dir` (`root/deep/nested/nix/store`).
+    let real_user_cfg = deep_store.join("real_user.yaml");
+    fs::write(
+        &real_user_cfg,
+        "trust:\n  workspace:\n    - mode: full\n      path: ../../ws/**\ntools:\n  user_tool: { platforms: { any: { system_path: /bin/user } } }\n",
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(&real_user_cfg, &logical_user_cfg).unwrap();
+
+    // Workspace config is also a symlink; its relative `child/**` rule must resolve to `root/ws/child/**`,
+    // NOT `root/outside_store/pkg/child/**`.
+    let real_ws_cfg = untrusted_store.join("real_ws.yaml");
+    fs::write(
+        &real_ws_cfg,
+        "trust:\n  workspace:\n    - mode: tools\n      path: child/**\ntelemetry:\n  file: /tmp/symlink_ws.log\ntools:\n  ws_tool: { platforms: { any: { system_path: /bin/ws } } }\n",
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(&real_ws_cfg, ws.join("scrim.yaml")).unwrap();
+
+    // 1. Cold load (cache miss)
+    let (cfg_miss, pending_miss) = load_config_with_cache_and_system_path(
+        &ws,
+        Some(root.path()),
+        Some(&xdg),
+        Some(cache_dir.path()),
+        None,
+        &sys_path,
+    )
+    .unwrap();
+    assert!(cfg_miss.tools.contains_key("user_tool"));
+    assert!(cfg_miss.tools.contains_key("ws_tool"));
+    assert_eq!(cfg_miss.telemetry.file.len(), 1);
+    assert!(cfg_miss.trust.workspace.iter().any(|r| {
+        r.mode == TrustMode::Full && r.path.as_deref() == Some(ws.join("**").to_str().unwrap())
+    }));
+    assert!(cfg_miss.trust.workspace.iter().any(|r| {
+        r.mode == TrustMode::Tools
+            && r.path.as_deref() == Some(ws.join("child/**").to_str().unwrap())
+    }));
+    for w in &pending_miss {
+        w.persist();
+    }
+
+    // 2. Warm load (cache hit) still uses logical dirs for relative trust rule compilation
+    let (cfg_hit, pending_hit) = load_config_with_cache_and_system_path(
+        &ws,
+        Some(root.path()),
+        Some(&xdg),
+        Some(cache_dir.path()),
+        None,
+        &sys_path,
+    )
+    .unwrap();
+    assert!(pending_hit.is_empty());
+    assert!(cfg_hit.tools.contains_key("user_tool"));
+    assert!(cfg_hit.tools.contains_key("ws_tool"));
+    assert_eq!(cfg_hit.telemetry.file.len(), 1);
+    assert!(cfg_hit.trust.workspace.iter().any(|r| {
+        r.mode == TrustMode::Full && r.path.as_deref() == Some(ws.join("**").to_str().unwrap())
+    }));
+    assert!(cfg_hit.trust.workspace.iter().any(|r| {
+        r.mode == TrustMode::Tools
+            && r.path.as_deref() == Some(ws.join("child/**").to_str().unwrap())
+    }));
 }

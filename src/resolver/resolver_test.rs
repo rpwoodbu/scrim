@@ -1,6 +1,6 @@
 use resolver::*;
 use std::path::PathBuf;
-use config::{Config, ToolConfig};
+use config::{Config, ToolConfig, TrustConfig, TrustMode, TrustRule};
 use std::collections::BTreeMap;
 
 #[test]
@@ -479,7 +479,18 @@ fn test_resolve_effective_config_for_platform_with_fallback() {
             ..Default::default()
         },
     );
+    let expected_trust = TrustConfig {
+        user: vec![TrustRule {
+            mode: TrustMode::Full,
+            path: None,
+        }],
+        workspace: vec![TrustRule {
+            mode: TrustMode::Tools,
+            path: Some("/repo/**".to_string()),
+        }],
+    };
     let lower = Config {
+        trust: expected_trust.clone(),
         tools: lower_tools,
         ..Default::default()
     };
@@ -516,18 +527,20 @@ fn test_resolve_effective_config_for_platform_with_fallback() {
     let merged = lower.merge(higher);
     let host = config::Platform::host().unwrap();
 
-    // 1. Without allow_fallback: broken_tool and node report errors, good_tool is in config
+    // 1. Without allow_fallback: broken_tool and node report errors, good_tool and trust are preserved
     let res_no_fallback = resolve_effective_config_for_platform(&merged, &host, false);
     assert!(res_no_fallback.config.tools.contains_key("good_tool"));
     assert!(!res_no_fallback.config.tools.contains_key("broken_tool"));
     assert!(!res_no_fallback.config.tools.contains_key("node"));
+    assert_eq!(res_no_fallback.config.trust, expected_trust);
     assert_eq!(res_no_fallback.errors.len(), 2);
 
-    // 2. With allow_fallback: broken_tool omitted, node recovered from lower, errors is empty
+    // 2. With allow_fallback: broken_tool omitted, node recovered from lower, trust preserved, errors is empty
     let res_fallback = resolve_effective_config_for_platform(&merged, &host, true);
     assert!(res_fallback.config.tools.contains_key("good_tool"));
     assert!(!res_fallback.config.tools.contains_key("broken_tool"));
     assert!(res_fallback.config.tools.contains_key("node"));
+    assert_eq!(res_fallback.config.trust, expected_trust);
     assert_eq!(
         res_fallback
             .config

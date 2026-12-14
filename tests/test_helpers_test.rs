@@ -6,8 +6,8 @@ use std::path::Path;
 use tempfile::tempdir;
 use test_helpers::{
     copy_executable, create_fake_appimage, find_runfile_bin, make_elf64_stub,
-    start_mock_https_server, write_executable, TEST_CA_CERT_PEM, TEST_SERVER_CERT_DER,
-    TEST_SERVER_KEY_DER,
+    start_mock_https_server, write_executable, write_user_workspace_trust, TEST_CA_CERT_PEM,
+    TEST_SERVER_CERT_DER, TEST_SERVER_KEY_DER,
 };
 
 #[test]
@@ -149,4 +149,29 @@ fn test_start_mock_https_server_serves_tls_payload() {
     assert_eq!(body, payload);
 
     server_handle.join().expect("Server thread panicked");
+}
+
+#[test]
+fn test_write_user_workspace_trust_modes_and_trailing_slashes() {
+    let temp = tempdir().unwrap();
+
+    for mode in ["full", "tools", "untrusted"] {
+        let xdg = temp.path().join(format!("xdg_{}", mode));
+        let ws_root = temp.path().join("work/");
+        let written = write_user_workspace_trust(&xdg, &ws_root, mode);
+        assert_eq!(written, xdg.join("scrim/scrim.yaml"));
+        assert!(written.exists());
+
+        let content = fs::read_to_string(&written).unwrap();
+        assert!(content.contains(&format!("mode: {}", mode)));
+        let expected_pattern = format!("{}/work/**", temp.path().display());
+        assert!(content.contains(&expected_pattern));
+        assert!(!content.contains("/work//**"));
+    }
+
+    // Root path '/' formats cleanly as "/**"
+    let xdg_root = temp.path().join("xdg_root");
+    let root_written = write_user_workspace_trust(&xdg_root, Path::new("/"), "tools");
+    let root_content = fs::read_to_string(&root_written).unwrap();
+    assert!(root_content.contains("\"/**\""));
 }

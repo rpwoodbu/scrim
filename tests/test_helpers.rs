@@ -233,3 +233,30 @@ pub fn start_mock_https_server(payload: Vec<u8>, max_connections: usize) -> (u16
 
     (port, handle)
 }
+
+/// Writes a user configuration at `<xdg_config_home>/scrim/scrim.yaml` granting `mode`
+/// trust to all workspace configuration files under `<workspace_root>/**`.
+pub fn write_user_workspace_trust(
+    xdg_config_home: &Path,
+    workspace_root: &Path,
+    mode: &str,
+) -> PathBuf {
+    let user_scrim_dir = xdg_config_home.join("scrim");
+    std::fs::create_dir_all(&user_scrim_dir).unwrap();
+    let user_config_path = user_scrim_dir.join("scrim.yaml");
+    let root_str = workspace_root
+        .to_str()
+        .expect("workspace_root must be valid UTF-8")
+        .trim_end_matches('/');
+    let pattern = if root_str.is_empty() {
+        "/**".to_string()
+    } else {
+        format!("{}/**", root_str)
+    };
+    let yaml = format!(
+        "trust:\n  workspace:\n    - mode: {}\n      path: {:?}\n",
+        mode, pattern
+    );
+    std::fs::write(&user_config_path, yaml).unwrap();
+    user_config_path
+}

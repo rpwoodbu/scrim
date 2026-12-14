@@ -3,7 +3,8 @@ use std::path::Path;
 use std::process::Command;
 use tempfile::tempdir;
 use test_helpers::{
-    copy_executable, find_scrim_bin, start_mock_https_server, write_executable, TEST_CA_CERT_PEM,
+    copy_executable, find_scrim_bin, start_mock_https_server, write_executable,
+    write_user_workspace_trust, TEST_CA_CERT_PEM,
 };
 
 fn compute_sha256(path: &Path) -> String {
@@ -68,6 +69,7 @@ tools:
     let state_home = temp_path.join("fake_state");
     fs::create_dir_all(&cache_home).unwrap();
     fs::create_dir_all(&state_home).unwrap();
+    write_user_workspace_trust(&config_home, temp_path, "full");
     let log_path = state_home.join("scrim/telemetry.log");
 
     // 4. Execute the symlink shim
@@ -157,9 +159,13 @@ tools:
     std::os::unix::fs::symlink(&scrim_bin, &shim_path).unwrap();
 
     // 4. Run the shim
+    let config_home = temp_path.join("xdg_config");
+    write_user_workspace_trust(&config_home, temp_path, "full");
     let output = Command::new(&shim_path)
         .arg("app.js")
         .current_dir(temp_path)
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .output()
         .expect("Failed to run local path shim");
 
@@ -196,6 +202,7 @@ tools:
     let state_home = temp_path.join("state");
     let config_home = temp_path.join("xdg_config");
     fs::create_dir_all(temp_path.join(".git")).unwrap();
+    write_user_workspace_trust(&config_home, temp_path, "full");
     let log_path = state_home.join("scrim/telemetry.log");
 
     // 3. Create symlink node -> scrim
@@ -246,6 +253,7 @@ tools:
     let state_home = temp_path.join("state");
     let config_home = temp_path.join("xdg_config");
     fs::create_dir_all(temp_path.join(".git")).unwrap();
+    write_user_workspace_trust(&config_home, temp_path, "full");
     let log_path = state_home.join("scrim/telemetry.log");
 
     // 3. Create symlink node -> scrim
@@ -335,7 +343,9 @@ tools:
 
     // Override HOME to isolate the cache
     let cache_home = temp_path.join("fake_home");
+    let config_home = temp_path.join("xdg_config");
     fs::create_dir_all(&cache_home).unwrap();
+    write_user_workspace_trust(&config_home, temp_path, "full");
 
     // 5. Execute the symlink shim
     let output = Command::new(&shim_path)
@@ -343,6 +353,7 @@ tools:
         .arg("network")
         .current_dir(temp_path)
         .env("HOME", &cache_home)
+        .env("XDG_CONFIG_HOME", &config_home)
         .output()
         .expect("Failed to execute demotool shim via HTTP");
 
@@ -441,7 +452,9 @@ tools:
 
     // Override HOME to isolate the cache
     let cache_home = temp_path.join("fake_home");
+    let config_home = temp_path.join("xdg_config");
     fs::create_dir_all(&cache_home).unwrap();
+    write_user_workspace_trust(&config_home, temp_path, "full");
 
     // 5. Execute the symlink shim
     let output = Command::new(&shim_path)
@@ -449,6 +462,7 @@ tools:
         .arg("ipv6")
         .current_dir(temp_path)
         .env("HOME", &cache_home)
+        .env("XDG_CONFIG_HOME", &config_home)
         .output()
         .expect("Failed to execute demotool_ipv6 shim via HTTP");
 
@@ -530,12 +544,15 @@ tools:
     std::os::unix::fs::symlink(&scrim_bin, &shim_path).unwrap();
 
     let cache_home = temp_path.join("fake_home");
+    let config_home = temp_path.join("xdg_config");
     fs::create_dir_all(&cache_home).unwrap();
+    write_user_workspace_trust(&config_home, temp_path, "full");
 
     // 5. Run the shim and capture output
     let output = Command::new(&shim_path)
         .current_dir(temp_path)
         .env("HOME", &cache_home)
+        .env("XDG_CONFIG_HOME", &config_home)
         .output()
         .expect("Failed to run shim");
 
@@ -602,12 +619,15 @@ tools:
     std::os::unix::fs::symlink(&scrim_bin, &shim_path).unwrap();
 
     let cache_home = temp_path.join("fake_home");
+    let config_home = temp_path.join("xdg_config");
     fs::create_dir_all(&cache_home).unwrap();
+    write_user_workspace_trust(&config_home, temp_path, "full");
 
     // 5. Run the shim and capture output
     let output = Command::new(&shim_path)
         .current_dir(temp_path)
         .env("HOME", &cache_home)
+        .env("XDG_CONFIG_HOME", &config_home)
         .output()
         .expect("Failed to run shim");
 
@@ -649,8 +669,12 @@ tools:
     std::os::unix::fs::symlink(&scrim_bin, &shim_path).unwrap();
 
     // 3. Run the shim and capture output
+    let config_home = temp_path.join("xdg_config");
+    write_user_workspace_trust(&config_home, temp_path, "full");
     let output = Command::new(&shim_path)
         .current_dir(temp_path)
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .output()
         .expect("Failed to run shim");
 
@@ -736,6 +760,7 @@ fn test_e2e_management_cli() {
     // 4. Run with 'config'
     fs::create_dir_all(temp_path.join(".git")).unwrap();
     let config_home = temp_path.join("xdg_config");
+    write_user_workspace_trust(&config_home, temp_path, "full");
     let scrim_yaml = temp_path.join("scrim.yaml");
     let config_content = r#"telemetry: false
 default_platform: linux-x86_64
@@ -765,6 +790,8 @@ tools:
     let output_tool = Command::new(&scrim_bin)
         .arg("config")
         .arg("demotool")
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .current_dir(temp_path)
         .output()
         .expect("Failed to run scrim config demotool");
@@ -812,14 +839,18 @@ tools:
     assert!(stderr_conf_flag.contains("[Scrim] Error: unexpected argument '--undefined-flag'"));
 
     // 4.5 Run with 'config' on an empty config to verify empty collections are omitted
+    let empty_xdg = temp_path.join("empty_xdg");
     std::fs::write(&scrim_yaml, "{}").unwrap();
     let output = Command::new(&scrim_bin)
         .arg("config")
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &empty_xdg)
         .current_dir(temp_path)
         .output()
         .expect("Failed to run scrim config on empty config");
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(!stdout.contains("tools:"), "Empty tools collection should be omitted");
+    assert!(!stdout.contains("trust:"), "Empty trust collection should be omitted");
 
     // 4.6 Run with 'config' on multiple tools to verify output is sorted by tool name
     let sorted_test_config = r#"telemetry: true
@@ -836,6 +867,8 @@ tools:
     std::fs::write(&scrim_yaml, sorted_test_config).unwrap();
     let output = Command::new(&scrim_bin)
         .arg("config")
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .current_dir(temp_path)
         .output()
         .expect("Failed to run scrim config for sorting test");
@@ -911,6 +944,8 @@ fn test_e2e_links_command() {
     write_executable(&local_tool, "#!/bin/sh\necho \"Tool run: $*\"\n",);
 
     // Create scrim.yaml defining tool "tool1"
+    let config_home = temp_path.join("xdg_config");
+    write_user_workspace_trust(&config_home, temp_path, "full");
     let scrim_yaml = temp_path.join("scrim.yaml");
     let config_content = format!(
         r#"
@@ -937,6 +972,8 @@ tools:
     let output_links = Command::new(&scrim_bin)
         .arg("links")
         .arg(&target_bin)
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .current_dir(temp_path)
         .output()
         .expect("Failed to run scrim links <target_bin>");
@@ -957,6 +994,8 @@ tools:
         .arg("links")
         .arg("--prune")
         .arg(&target_bin)
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .current_dir(temp_path)
         .output()
         .expect("Failed to run scrim links --prune <target_bin>");
@@ -968,6 +1007,8 @@ tools:
     // 5. Execute the created tool1 link as a shim
     let output_shim = Command::new(&tool1_link)
         .arg("arg1")
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .current_dir(temp_path)
         .output()
         .expect("Failed to run created tool1 shim");
@@ -979,6 +1020,8 @@ tools:
     let output_links_rerun = Command::new(&scrim_bin)
         .arg("links")
         .arg(&target_bin)
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .current_dir(temp_path)
         .output()
         .expect("Failed to run scrim links <target_bin> second time");
@@ -1027,6 +1070,8 @@ tools:
     let output_conflicts = Command::new(&scrim_bin)
         .arg("links")
         .arg(&target_bin)
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .current_dir(temp_path)
         .output()
         .expect("Failed to run scrim links with conflicts");
@@ -1084,6 +1129,9 @@ fn test_e2e_links_dry_run() {
     let local_tool = temp_path.join("my_tool");
     write_executable(&local_tool, "#!/bin/sh\necho \"Tool run: $*\"\n");
 
+    let config_home = temp_path.join("xdg_config");
+    write_user_workspace_trust(&config_home, temp_path, "full");
+
     let scrim_yaml = temp_path.join("scrim.yaml");
     let config_content = format!(
         r#"
@@ -1106,6 +1154,8 @@ tools:
         .arg("links")
         .arg("-n")
         .arg(&target_bin)
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .current_dir(temp_path)
         .output()
         .expect("Failed to run scrim links -n <target_bin>");
@@ -1126,6 +1176,8 @@ tools:
         .arg("--dry-run")
         .arg("--prune")
         .arg(&target_bin)
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .current_dir(temp_path)
         .output()
         .expect("Failed to run scrim links --dry-run --prune <target_bin>");
@@ -1138,6 +1190,8 @@ tools:
     let output_actual = Command::new(&scrim_bin)
         .arg("links")
         .arg(&target_bin)
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .current_dir(temp_path)
         .output()
         .expect("Failed to run actual scrim links");
@@ -1152,6 +1206,8 @@ tools:
         .arg("links")
         .arg("-n")
         .arg(&target_bin)
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .current_dir(temp_path)
         .output()
         .expect("Failed to run scrim links -n second time");
@@ -1166,6 +1222,8 @@ tools:
         .arg("-n")
         .arg("-p")
         .arg(&target_bin)
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .current_dir(temp_path)
         .output()
         .expect("Failed to run scrim links -n -p <target_bin>");
@@ -1178,6 +1236,8 @@ tools:
         .arg("links")
         .arg("-p")
         .arg(&target_bin)
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .current_dir(temp_path)
         .output()
         .expect("Failed to run actual scrim links -p");
@@ -1190,6 +1250,8 @@ tools:
         .arg("-n")
         .arg("-p")
         .arg(&target_bin)
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .current_dir(temp_path)
         .output()
         .expect("Failed to run scrim links -n -p after prune");
@@ -1219,6 +1281,8 @@ tools:
         .arg("links")
         .arg("-n")
         .arg(&target_bin)
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .current_dir(temp_path)
         .output()
         .expect("Failed to run scrim links -n with conflicts");
@@ -1271,6 +1335,8 @@ fn test_e2e_run_command() {
     write_executable(&mock_tool, "#!/bin/sh\necho \"Executed via run: args=$*\"\n",);
 
     // Create scrim.yaml defining 'mytool'
+    let config_home = temp_path.join("xdg_config");
+    write_user_workspace_trust(&config_home, temp_path, "full");
     let scrim_yaml = temp_path.join("scrim.yaml");
     let config_content = format!(
         r#"
@@ -1302,6 +1368,8 @@ tools:
         .arg("mytool")
         .arg("arg1")
         .arg("arg2")
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .current_dir(temp_path)
         .output()
         .expect("Failed to run scrim run mytool arg1 arg2");
@@ -1340,6 +1408,8 @@ tools:
         .arg("-v")
         .arg("--my-flag=value")
         .arg("positional")
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .current_dir(temp_path)
         .output()
         .expect("Failed to run scrim run -- mytool flags");
@@ -1354,6 +1424,8 @@ tools:
         .arg("--")
         .arg("-v")
         .arg("--another-flag")
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .current_dir(temp_path)
         .output()
         .expect("Failed to run scrim run mytool -- flags");
@@ -1367,6 +1439,8 @@ tools:
         .arg("mytool")
         .arg("--")
         .arg("-h")
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .current_dir(temp_path)
         .output()
         .expect("Failed to run scrim run mytool -- -h");
@@ -1379,6 +1453,8 @@ tools:
         .arg("--")
         .arg("mytool")
         .arg("-h")
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .current_dir(temp_path)
         .output()
         .expect("Failed to run scrim run -- mytool -h");
@@ -1404,6 +1480,8 @@ tools:
         .arg("mytool")
         .arg("--")
         .arg("tool_arg")
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .current_dir(temp_path)
         .output()
         .expect("Failed to run scrim run -- mytool -- tool_arg");
@@ -1440,6 +1518,7 @@ tools:
         .arg("downloaded_arg")
         .current_dir(temp_path)
         .env("HOME", &cache_home)
+        .env("XDG_CONFIG_HOME", &config_home)
         .output()
         .expect("Failed to run scrim run fetched_tool");
     let stdout_fetch = String::from_utf8(output_fetch.stdout).unwrap();
@@ -1486,13 +1565,16 @@ tools:
     std::os::unix::fs::symlink(&scrim_bin, &shim_path).unwrap();
 
     let cache_home = temp_path.join("fake_home");
+    let config_home = temp_path.join("xdg_config");
     fs::create_dir_all(&cache_home).unwrap();
+    write_user_workspace_trust(&config_home, temp_path, "full");
 
     // 3. First execution: downloads and caches v1
     let output_v1 = Command::new(&shim_path)
         .arg("hello")
         .current_dir(temp_path)
         .env("HOME", &cache_home)
+        .env("XDG_CONFIG_HOME", &config_home)
         .output()
         .expect("Failed to execute shim for v1");
     assert!(output_v1.status.success());
@@ -1511,6 +1593,7 @@ tools:
         .arg("second")
         .current_dir(temp_path)
         .env("HOME", &cache_home)
+        .env("XDG_CONFIG_HOME", &config_home)
         .output()
         .expect("Failed to execute cached shim for v1");
     assert!(output_v1_cache.status.success());
@@ -1544,6 +1627,7 @@ tools:
         .arg("test")
         .current_dir(temp_path)
         .env("HOME", &cache_home)
+        .env("XDG_CONFIG_HOME", &config_home)
         .output()
         .expect("Failed to run shim on URL bump with stale hash");
     assert!(!output_mismatch.status.success());
@@ -1577,6 +1661,7 @@ tools:
         .arg("v2_arg")
         .current_dir(temp_path)
         .env("HOME", &cache_home)
+        .env("XDG_CONFIG_HOME", &config_home)
         .output()
         .expect("Failed to execute shim after updating sha256 to v2");
     assert!(output_v2.status.success());
@@ -1614,8 +1699,12 @@ tools:
     fs::write(&scrim_yaml, config_content).unwrap();
 
     // 1. Full config
+    let config_home = temp_path.join("xdg_config");
+    write_user_workspace_trust(&config_home, temp_path, "full");
     let output_all = Command::new(&scrim_bin)
         .arg("config")
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .current_dir(temp_path)
         .output()
         .expect("Failed to run scrim config");
@@ -1633,6 +1722,8 @@ tools:
     let output_node = Command::new(&scrim_bin)
         .arg("config")
         .arg("node")
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .current_dir(temp_path)
         .output()
         .expect("Failed to run scrim config node");
@@ -1648,6 +1739,8 @@ tools:
     let output_go = Command::new(&scrim_bin)
         .arg("config")
         .arg("go")
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .current_dir(temp_path)
         .output()
         .expect("Failed to run scrim config go");
@@ -1664,6 +1757,8 @@ tools:
     let output_gofmt = Command::new(&scrim_bin)
         .arg("config")
         .arg("gofmt")
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .current_dir(temp_path)
         .output()
         .expect("Failed to run scrim config gofmt");
@@ -1679,6 +1774,8 @@ tools:
     let output_missing = Command::new(&scrim_bin)
         .arg("config")
         .arg("python")
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .current_dir(temp_path)
         .output()
         .expect("Failed to run scrim config python");
@@ -1770,7 +1867,9 @@ fn test_e2e_xdg_cache_home_fallback() {
     std::os::unix::fs::symlink(&scrim_bin, &shim_path).unwrap();
 
     let fake_home = temp_path.join("fake_home");
+    let config_home = temp_path.join("xdg_config");
     fs::create_dir_all(&fake_home).unwrap();
+    write_user_workspace_trust(&config_home, temp_path, "full");
 
     let xdg_cache = temp_path.join("xdg_cache_root");
 
@@ -1779,6 +1878,7 @@ fn test_e2e_xdg_cache_home_fallback() {
         .arg("arg1")
         .current_dir(temp_path)
         .env("HOME", &fake_home)
+        .env("XDG_CONFIG_HOME", &config_home)
         .env("XDG_CACHE_HOME", &xdg_cache)
         .output()
         .expect("Failed to execute shim with XDG_CACHE_HOME");
@@ -1792,6 +1892,7 @@ fn test_e2e_xdg_cache_home_fallback() {
         .arg("arg2")
         .current_dir(temp_path)
         .env("HOME", &fake_home)
+        .env("XDG_CONFIG_HOME", &config_home)
         .env("XDG_CACHE_HOME", "relative_xdg_cache")
         .output()
         .expect("Failed to execute shim with relative XDG_CACHE_HOME");
@@ -1837,13 +1938,16 @@ tools:
     std::os::unix::fs::symlink(&scrim_bin, &shim_path).unwrap();
 
     let fake_home = temp_path.join("fake_home");
+    let config_home = temp_path.join("xdg_config");
     fs::create_dir_all(&fake_home).unwrap();
+    write_user_workspace_trust(&config_home, temp_path, "full");
 
     let output = Command::new(&shim_path)
         .arg("hello")
         .arg("sha512")
         .current_dir(temp_path)
         .env("HOME", &fake_home)
+        .env("XDG_CONFIG_HOME", &config_home)
         .output()
         .expect("Failed to execute demotool512 shim");
 
@@ -1891,8 +1995,13 @@ tools:
     #[cfg(unix)]
     std::os::unix::fs::symlink(&scrim_bin, &shim_path).unwrap();
 
+    let config_home = temp_path.join("xdg_config");
+    write_user_workspace_trust(&config_home, temp_path, "full");
+
     let output = Command::new(&shim_path)
         .current_dir(temp_path)
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .output()
         .expect("Failed to execute multi_digest shim");
 
@@ -1957,7 +2066,9 @@ tools:
     }
 
     let cache_home = temp_path.join("fake_home");
+    let config_home = temp_path.join("xdg_config");
     fs::create_dir_all(&cache_home).unwrap();
+    write_user_workspace_trust(&config_home, temp_path, "full");
 
     // 3. Run demotool (should default to AppRun)
     let output = Command::new(&shim_demotool)
@@ -1965,6 +2076,7 @@ tools:
         .arg("appimage")
         .current_dir(temp_path)
         .env("HOME", &cache_home)
+        .env("XDG_CONFIG_HOME", &config_home)
         .output()
         .expect("Failed to run demotool AppImage shim");
 
@@ -1980,6 +2092,7 @@ tools:
         .arg("custom_arg")
         .current_dir(temp_path)
         .env("HOME", &cache_home)
+        .env("XDG_CONFIG_HOME", &config_home)
         .output()
         .expect("Failed to run subtool AppImage shim");
 
@@ -2068,8 +2181,12 @@ tools:
     .unwrap();
 
     // Test scrim config CLI output
+    let config_home = temp_path.join("xdg_config");
+    write_user_workspace_trust(&config_home, temp_path, "full");
     let output = Command::new(&scrim_bin)
         .arg("config")
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .current_dir(temp_path)
         .output()
         .expect("Failed to execute scrim config");
@@ -2095,6 +2212,8 @@ tools:
     // Also verify `scrim config <tool>` for imported and overridden tools
     let output_python = Command::new(&scrim_bin)
         .args(["config", "python"])
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .current_dir(temp_path)
         .output()
         .expect("Failed to execute scrim config python");
@@ -2117,8 +2236,13 @@ fn test_e2e_config_imports_circular_error() {
     fs::write(&b_yaml, "imports:\n  - a.yaml\n").unwrap();
     fs::write(&scrim_yaml, "imports:\n  - a.yaml\n").unwrap();
 
+    let config_home = temp_path.join("xdg_config");
+    write_user_workspace_trust(&config_home, temp_path, "full");
+
     let output = Command::new(&scrim_bin)
         .arg("config")
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .current_dir(temp_path)
         .output()
         .expect("Failed to execute scrim config");
@@ -2182,13 +2306,16 @@ tools:
 
     // Set isolated home for cache
     let fake_home = temp_path.join("fake_home");
+    let config_home = temp_path.join("xdg_config");
     fs::create_dir_all(&fake_home).unwrap();
+    write_user_workspace_trust(&config_home, temp_path, "full");
 
     // 4. Test tool_exists via `scrim run` -> executes system tool
     let output1 = Command::new(&scrim_bin)
         .args(["run", "tool_exists", "hello"])
         .current_dir(temp_path)
         .env("HOME", &fake_home)
+        .env("XDG_CONFIG_HOME", &config_home)
         .output()
         .expect("Failed to run tool_exists");
     assert!(
@@ -2206,6 +2333,7 @@ tools:
         .args(["run", "tool_fallback", "world"])
         .current_dir(temp_path)
         .env("HOME", &fake_home)
+        .env("XDG_CONFIG_HOME", &config_home)
         .output()
         .expect("Failed to run tool_fallback");
     assert!(
@@ -2226,7 +2354,9 @@ fn test_scrim_which_command() {
     let temp_path = temp_dir.path();
 
     let fake_home = temp_path.join("home");
+    let config_home = temp_path.join("xdg_config");
     fs::create_dir_all(&fake_home).unwrap();
+    write_user_workspace_trust(&config_home, temp_path, "full");
 
     let existing_system_tool = temp_path.join("existing_tool");
     fs::write(&existing_system_tool, "#!/bin/sh\n").unwrap();
@@ -2291,6 +2421,7 @@ tools:
         .args(["which", "sys_tool"])
         .current_dir(temp_path)
         .env("HOME", &fake_home)
+        .env("XDG_CONFIG_HOME", &config_home)
         .output()
         .unwrap();
     assert!(out.status.success());
@@ -2301,6 +2432,7 @@ tools:
         .args(["which", "sys_with_fallback_exists"])
         .current_dir(temp_path)
         .env("HOME", &fake_home)
+        .env("XDG_CONFIG_HOME", &config_home)
         .output()
         .unwrap();
     assert!(out.status.success());
@@ -2311,6 +2443,7 @@ tools:
         .args(["which", "sys_with_fallback_missing"])
         .current_dir(temp_path)
         .env("HOME", &fake_home)
+        .env("XDG_CONFIG_HOME", &config_home)
         .output()
         .unwrap();
     assert!(out.status.success());
@@ -2327,6 +2460,7 @@ tools:
         .args(["which", "fetch_tar_gz"])
         .current_dir(temp_path)
         .env("HOME", &fake_home)
+        .env("XDG_CONFIG_HOME", &config_home)
         .output()
         .unwrap();
     assert!(out.status.success());
@@ -2341,6 +2475,7 @@ tools:
         .args(["which", "fetch_default_archive"])
         .current_dir(temp_path)
         .env("HOME", &fake_home)
+        .env("XDG_CONFIG_HOME", &config_home)
         .output()
         .unwrap();
     assert!(out.status.success());
@@ -2355,6 +2490,7 @@ tools:
         .args(["which", "fetch_appimage"])
         .current_dir(temp_path)
         .env("HOME", &fake_home)
+        .env("XDG_CONFIG_HOME", &config_home)
         .output()
         .unwrap();
     assert!(out.status.success());
@@ -2369,6 +2505,7 @@ tools:
         .args(["which", "fetch_binary"])
         .current_dir(temp_path)
         .env("HOME", &fake_home)
+        .env("XDG_CONFIG_HOME", &config_home)
         .output()
         .unwrap();
     assert!(out.status.success());
@@ -2383,6 +2520,7 @@ tools:
         .args(["which", "templated_tool"])
         .current_dir(temp_path)
         .env("HOME", &fake_home)
+        .env("XDG_CONFIG_HOME", &config_home)
         .output()
         .unwrap();
     assert!(out.status.success());
@@ -2397,6 +2535,7 @@ tools:
         .args(["which", "sys_template_fallback_missing"])
         .current_dir(temp_path)
         .env("HOME", &fake_home)
+        .env("XDG_CONFIG_HOME", &config_home)
         .output()
         .unwrap();
     assert!(out.status.success());
@@ -2407,6 +2546,7 @@ tools:
         .args(["which"])
         .current_dir(temp_path)
         .env("HOME", &fake_home)
+        .env("XDG_CONFIG_HOME", &config_home)
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(1));
@@ -2418,6 +2558,7 @@ tools:
         .args(["which", "nonexistent"])
         .current_dir(temp_path)
         .env("HOME", &fake_home)
+        .env("XDG_CONFIG_HOME", &config_home)
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(1));
@@ -2435,6 +2576,7 @@ tools:
         .args(["which", "rel_tool"])
         .current_dir(&rel_config)
         .env("HOME", &fake_home)
+        .env("XDG_CONFIG_HOME", &config_home)
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(1));
@@ -2488,8 +2630,12 @@ tools:
     .unwrap();
 
     // 1. scrim config --platform macos-aarch64
+    let config_home = temp_path.join("xdg_config");
+    write_user_workspace_trust(&config_home, temp_path, "full");
     let out = Command::new(&scrim_bin)
         .args(["config", "--platform", "macos-aarch64"])
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .current_dir(temp_path)
         .output()
         .unwrap();
@@ -2505,6 +2651,8 @@ tools:
     // 2. scrim config -p macos-aarch64 only_mac
     let out = Command::new(&scrim_bin)
         .args(["config", "-p", "macos-aarch64", "only_mac"])
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .current_dir(temp_path)
         .output()
         .unwrap();
@@ -2515,6 +2663,8 @@ tools:
     // 3. scrim config --platform macos-aarch64 only_linux (unconfigured tool for target platform)
     let out = Command::new(&scrim_bin)
         .args(["config", "--platform", "macos-aarch64", "only_linux"])
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .current_dir(temp_path)
         .output()
         .unwrap();
@@ -2525,6 +2675,8 @@ tools:
     // 4. scrim config --platform linux_x86_64 (invalid delimiter error)
     let out = Command::new(&scrim_bin)
         .args(["config", "--platform", "linux_x86_64"])
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .current_dir(temp_path)
         .output()
         .unwrap();
@@ -2535,6 +2687,8 @@ tools:
     // 5. scrim which --platform macos-aarch64 node
     let out = Command::new(&scrim_bin)
         .args(["which", "--platform", "macos-aarch64", "node"])
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .current_dir(temp_path)
         .output()
         .unwrap();
@@ -2545,6 +2699,8 @@ tools:
     // 6. scrim which -p macos-aarch64 only_mac
     let out = Command::new(&scrim_bin)
         .args(["which", "-p", "macos-aarch64", "only_mac"])
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .current_dir(temp_path)
         .output()
         .unwrap();
@@ -2555,6 +2711,8 @@ tools:
     // 7. scrim which --platform macos-aarch64 only_linux (unconfigured tool error)
     let out = Command::new(&scrim_bin)
         .args(["which", "--platform", "macos-aarch64", "only_linux"])
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .current_dir(temp_path)
         .output()
         .unwrap();
@@ -2565,6 +2723,8 @@ tools:
     // 8. scrim which --platform darwin-arm64 node (synonym actionable error)
     let out = Command::new(&scrim_bin)
         .args(["which", "--platform", "darwin-arm64", "node"])
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .current_dir(temp_path)
         .output()
         .unwrap();
@@ -2614,8 +2774,12 @@ tools:
     assert!(obsolete_link.exists());
 
     // 1. Dry run with --prune
+    let config_home = temp_path.join("xdg_config");
+    write_user_workspace_trust(&config_home, temp_path, "full");
     let out_dry = Command::new(&scrim_bin)
         .args(["links", "-n", "-p", "bin"])
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .current_dir(temp_path)
         .output()
         .unwrap();
@@ -2629,6 +2793,8 @@ tools:
     // 2. Normal run without --prune: links host_tool, does not prune other_tool
     let out_no_prune = Command::new(&scrim_bin)
         .args(["links", "bin"])
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .current_dir(temp_path)
         .output()
         .unwrap();
@@ -2642,6 +2808,8 @@ tools:
     // 3. Normal run with --prune: removes other_tool
     let out = Command::new(&scrim_bin)
         .args(["links", "-p", "bin"])
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .current_dir(temp_path)
         .output()
         .unwrap();
@@ -2654,6 +2822,8 @@ tools:
     // 4. Second run with --prune should be idempotent
     let out_clean = Command::new(&scrim_bin)
         .args(["links", "-p", "bin"])
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .current_dir(temp_path)
         .output()
         .unwrap();
@@ -2690,8 +2860,12 @@ tools:
     .unwrap();
 
     // 1. scrim run non_host_tool
+    let config_home = temp_path.join("xdg_config");
+    write_user_workspace_trust(&config_home, temp_path, "full");
     let out = Command::new(&scrim_bin)
         .args(["run", "non_host_tool"])
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .current_dir(temp_path)
         .output()
         .unwrap();
@@ -2705,6 +2879,8 @@ tools:
     std::os::unix::fs::symlink(&scrim_bin, &proxy_shim).unwrap();
 
     let out_proxy = Command::new(&proxy_shim)
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .current_dir(temp_path)
         .output()
         .unwrap();
@@ -2750,10 +2926,15 @@ tools:
     )
     .unwrap();
 
+    let config_home = temp_path.join("xdg_config");
+    write_user_workspace_trust(&config_home, temp_path, "full");
+
     let path_env = format!("{}:{}", shim_dir.display(), sys_dir.display());
     let out = Command::new(&shim_path)
         .arg("hello")
         .arg("world")
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .env("PATH", &path_env)
         .current_dir(temp_path)
         .output()
@@ -2923,6 +3104,7 @@ tools:
     let state_home = temp_path.join("state");
     let config_home = temp_path.join("xdg_config");
     fs::create_dir_all(temp_path.join(".git")).unwrap();
+    write_user_workspace_trust(&config_home, temp_path, "full");
     let telemetry_log = state_home.join("scrim/telemetry.log");
 
     let path_env = format!("{}:{}", shim_dir.display(), sys_dir.display());
@@ -3004,8 +3186,12 @@ fn test_syntactic_parse_error_tolerance_in_proxy_invocation() {
 
     // 4. Run the shim in the workspace: Scrim should warn on the syntax error,
     // ignore the broken file, and fall back to the external node in PATH!
+    let config_home = temp_path.join("xdg_config");
+    write_user_workspace_trust(&config_home, temp_path, "full");
     let output = Command::new(&shim_path)
         .current_dir(temp_path)
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .env("PATH", &sys_dir)
         .output()
         .expect("Failed to execute node shim");
@@ -3065,8 +3251,12 @@ tools:
     }
 
     // 5. Invoking good_tool shim MUST succeed despite bad_tool's defect
+    let config_home = temp_path.join("xdg_config");
+    write_user_workspace_trust(&config_home, temp_path, "full");
     let output_good = Command::new(&good_shim)
         .current_dir(temp_path)
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .env("PATH", &sys_dir)
         .output()
         .expect("Failed to execute good_tool shim");
@@ -3077,6 +3267,8 @@ tools:
     // 6. Invoking bad_tool shim MUST fail fast with status 1 and actionable error (no fallback to PATH!)
     let output_bad = Command::new(&bad_shim)
         .current_dir(temp_path)
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .env("PATH", &sys_dir)
         .output()
         .expect("Failed to execute bad_tool shim");
@@ -3127,8 +3319,12 @@ tools:
     .unwrap();
 
     // 3. Normal 'scrim run node' fails fast without fallback
+    let config_home = temp_path.join("xdg_config");
+    write_user_workspace_trust(&config_home, temp_path, "full");
     let output_normal = Command::new(&scrim_bin)
         .current_dir(&child_dir)
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .args(["run", "node"])
         .output()
         .expect("Failed to run scrim run node");
@@ -3139,6 +3335,8 @@ tools:
     // 4. 'scrim run --allow-fallback node' warns on stderr and executes parent layer's node!
     let output_fallback = Command::new(&scrim_bin)
         .current_dir(&child_dir)
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .args(["run", "--allow-fallback", "node"])
         .output()
         .expect("Failed to run scrim run --allow-fallback node");
@@ -3176,8 +3374,12 @@ tools:
     .unwrap();
 
     // 3. Normal 'scrim run node' fails fast without fallback to PATH
+    let config_home = temp_path.join("xdg_config");
+    write_user_workspace_trust(&config_home, temp_path, "full");
     let output_normal = Command::new(&scrim_bin)
         .current_dir(temp_path)
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .env("PATH", &sys_dir)
         .args(["run", "node"])
         .output()
@@ -3189,6 +3391,8 @@ tools:
     // 4. 'scrim run --allow-fallback node' warns on stderr and executes PATH binary!
     let output_fallback = Command::new(&scrim_bin)
         .current_dir(temp_path)
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .env("PATH", &sys_dir)
         .args(["run", "--allow-fallback", "node"])
         .output()
@@ -3237,8 +3441,12 @@ tools:
     .unwrap();
 
     // 3. Normal 'scrim which node' fails fast without fallback
+    let config_home = temp_path.join("xdg_config");
+    write_user_workspace_trust(&config_home, temp_path, "full");
     let output_normal = Command::new(&scrim_bin)
         .current_dir(&child_dir)
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .args(["which", "node"])
         .output()
         .expect("Failed to run scrim which node");
@@ -3249,6 +3457,8 @@ tools:
     // 4. 'scrim which --allow-fallback node' warns on stderr and prints parent layer's node path
     let output_fallback = Command::new(&scrim_bin)
         .current_dir(&child_dir)
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .args(["which", "--allow-fallback", "node"])
         .output()
         .expect("Failed to run scrim which --allow-fallback node");
@@ -3286,8 +3496,12 @@ tools:
     .unwrap();
 
     // 3. Normal 'scrim which node' fails fast without fallback to PATH
+    let config_home = temp_path.join("xdg_config");
+    write_user_workspace_trust(&config_home, temp_path, "full");
     let output_normal = Command::new(&scrim_bin)
         .current_dir(temp_path)
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .env("PATH", &sys_dir)
         .args(["which", "node"])
         .output()
@@ -3299,6 +3513,8 @@ tools:
     // 4. 'scrim which --allow-fallback node' warns on stderr and prints PATH binary!
     let output_fallback = Command::new(&scrim_bin)
         .current_dir(temp_path)
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .env("PATH", &sys_dir)
         .args(["which", "--allow-fallback", "node"])
         .output()
@@ -3351,8 +3567,12 @@ tools:
     .unwrap();
 
     // 3. 'scrim config --allow-fallback node' warns on stderr and outputs parent node's YAML, exiting 0
+    let config_home = temp_path.join("xdg_config");
+    write_user_workspace_trust(&config_home, temp_path, "full");
     let output_single = Command::new(&scrim_bin)
         .current_dir(&child_dir)
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .args(["config", "--allow-fallback", "node"])
         .output()
         .expect("Failed to run scrim config --allow-fallback node");
@@ -3365,6 +3585,8 @@ tools:
     // 4. 'scrim config --allow-fallback' without arguments: prints good_tool AND fallback node, warns on stderr, exits 0
     let output_all = Command::new(&scrim_bin)
         .current_dir(&child_dir)
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .args(["config", "--allow-fallback"])
         .output()
         .expect("Failed to run scrim config --allow-fallback");
@@ -3402,8 +3624,12 @@ tools:
     .unwrap();
 
     // 1. 'scrim config good_tool' succeeds and prints YAML
+    let config_home = temp_path.join("xdg_config");
+    write_user_workspace_trust(&config_home, temp_path, "full");
     let output_good = Command::new(&scrim_bin)
         .current_dir(temp_path)
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .args(["config", "good_tool"])
         .output()
         .expect("Failed to run scrim config good_tool");
@@ -3414,6 +3640,8 @@ tools:
     // 2. 'scrim config bad_tool' fails with exit 1 and diagnostic on stderr
     let output_bad = Command::new(&scrim_bin)
         .current_dir(temp_path)
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .args(["config", "bad_tool"])
         .output()
         .expect("Failed to run scrim config bad_tool");
@@ -3424,6 +3652,8 @@ tools:
     // 3. 'scrim config' without arguments: prints good_tool on stdout, error for bad_tool on stderr, exits 1
     let output_all = Command::new(&scrim_bin)
         .current_dir(temp_path)
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .args(["config"])
         .output()
         .expect("Failed to run scrim config");
@@ -3463,8 +3693,12 @@ tools:
     .unwrap();
 
     // 'scrim links' must fail immediately without creating any links
+    let config_home = temp_path.join("xdg_config");
+    write_user_workspace_trust(&config_home, temp_path, "full");
     let output = Command::new(&scrim_bin)
         .current_dir(temp_path)
+        .env("HOME", temp_path)
+        .env("XDG_CONFIG_HOME", &config_home)
         .args(["links", target_links_dir.to_str().unwrap()])
         .output()
         .expect("Failed to run scrim links");
@@ -3506,6 +3740,7 @@ fn test_e2e_telemetry_file_default_xdg_and_custom_path() {
 
     let state_home = temp_path.join("state_root");
     let config_home = temp_path.join("xdg_config");
+    write_user_workspace_trust(&config_home, temp_path, "full");
     let custom_log = temp_path.join("custom/nested/dir/telemetry.log");
 
     // 1. Default XDG path via `file: {}`
@@ -3599,6 +3834,7 @@ fn test_e2e_telemetry_additive_layering_and_deduplication() {
     let child_dir = repo_root.join("sub");
     fs::create_dir_all(repo_root.join(".git")).unwrap();
     fs::create_dir_all(&child_dir).unwrap();
+    write_user_workspace_trust(&config_home, &repo_root, "full");
 
     fs::write(
         repo_root.join("scrim.yaml"),
@@ -3671,6 +3907,7 @@ fn test_e2e_telemetry_relative_path_fault_tolerance() {
     let valid_log = temp_path.join("valid/telemetry.log");
     let config_home = temp_path.join("xdg_config");
     let state_home = temp_path.join("xdg_state");
+    write_user_workspace_trust(&config_home, temp_path, "full");
 
     fs::write(
         temp_path.join("scrim.yaml"),
@@ -3721,6 +3958,7 @@ fn test_e2e_telemetry_child_detaches_stdio_no_pipe_hang() {
 
     let config_home = temp_path.join("xdg_config");
     let state_home = temp_path.join("xdg_state");
+    write_user_workspace_trust(&config_home, temp_path, "full");
     fs::write(
         temp_path.join("scrim.yaml"),
         format!(
@@ -3794,6 +4032,7 @@ fn test_e2e_telemetry_scrim_run_and_xdg_state_fallback() {
     let home_dir = temp_path.join("home");
     let config_home = temp_path.join("xdg_config");
     fs::create_dir_all(&home_dir).unwrap();
+    write_user_workspace_trust(&config_home, temp_path, "full");
     fs::write(
         temp_path.join("scrim.yaml"),
         format!(
@@ -3854,6 +4093,7 @@ fn test_e2e_telemetry_invalid_yaml_discarded_retains_lower_layer() {
     let parent_log = temp_path.join("parent_telemetry.log");
     let config_home = temp_path.join("xdg_config");
     let state_home = temp_path.join("xdg_state");
+    write_user_workspace_trust(&config_home, &repo_root, "full");
 
     fs::write(
         repo_root.join("scrim.yaml"),
@@ -3904,6 +4144,7 @@ fn test_e2e_telemetry_relative_path_in_config_and_links() {
     let config_home = temp_path.join("xdg_config");
     let links_dir = temp_path.join("bin");
     fs::create_dir_all(&links_dir).unwrap();
+    write_user_workspace_trust(&config_home, temp_path, "full");
 
     fs::write(
         temp_path.join("scrim.yaml"),
@@ -3961,6 +4202,7 @@ fn test_e2e_telemetry_write_failure_isolation() {
     let valid_log = temp_path.join("valid/telemetry.log");
     let config_home = temp_path.join("xdg_config");
     let state_home = temp_path.join("xdg_state");
+    write_user_workspace_trust(&config_home, temp_path, "full");
 
     fs::write(
         temp_path.join("scrim.yaml"),
@@ -4006,6 +4248,7 @@ fn test_e2e_config_caching_proxy_background_persistence() {
     let config_home = temp_path.join("xdg_config");
     let cache_home = temp_path.join("xdg_cache");
     let state_home = temp_path.join("xdg_state");
+    write_user_workspace_trust(&config_home, temp_path, "full");
 
     let scrim_yaml = temp_path.join("scrim.yaml");
     fs::write(
@@ -4106,7 +4349,9 @@ tools:
     std::os::unix::fs::symlink(&scrim_bin, &shim_path).unwrap();
 
     let cache_home = temp_path.join("fake_home");
+    let config_home = temp_path.join("xdg_config");
     fs::create_dir_all(&cache_home).unwrap();
+    write_user_workspace_trust(&config_home, temp_path, "full");
 
     // 4. Attempt fetch WITHOUT custom CA trusted in SSL_CERT_FILE:
     // Proves the failure mode: untrusted custom CA/proxy cert fails with UnknownIssuer
@@ -4114,6 +4359,7 @@ tools:
         .arg("hello")
         .current_dir(temp_path)
         .env("HOME", &cache_home)
+        .env("XDG_CONFIG_HOME", &config_home)
         .env_remove("SSL_CERT_FILE")
         .output()
         .expect("Failed to execute demotool shim");
@@ -4136,6 +4382,7 @@ tools:
         .arg("verified_proxy")
         .current_dir(temp_path)
         .env("HOME", &cache_home)
+        .env("XDG_CONFIG_HOME", &config_home)
         .env("SSL_CERT_FILE", &ca_cert_file)
         .output()
         .expect("Failed to execute demotool shim with SSL_CERT_FILE");
@@ -4220,13 +4467,16 @@ tools:
     fs::write(&scrim_yaml, config_content).unwrap();
 
     let cache_home = temp_path.join("fake_home");
+    let config_home = temp_path.join("xdg_config");
     fs::create_dir_all(&cache_home).unwrap();
+    write_user_workspace_trust(&config_home, temp_path, "full");
 
     // Run templated sub_tool first, then remove bundle.tar.gz and verify main_tool shares tools/main_tool/
     let out_sub = Command::new(&scrim_bin)
         .args(["run", "sub_tool", "one"])
         .current_dir(temp_path)
         .env("HOME", &cache_home)
+        .env("XDG_CONFIG_HOME", &config_home)
         .output()
         .unwrap();
     assert!(out_sub.status.success());
@@ -4238,6 +4488,7 @@ tools:
         .args(["run", "main_tool", "two"])
         .current_dir(temp_path)
         .env("HOME", &cache_home)
+        .env("XDG_CONFIG_HOME", &config_home)
         .output()
         .unwrap();
     assert!(out_main.status.success());
@@ -4247,6 +4498,7 @@ tools:
         .args(["run", "hybrid_sub", "three"])
         .current_dir(temp_path)
         .env("HOME", &cache_home)
+        .env("XDG_CONFIG_HOME", &config_home)
         .output()
         .unwrap();
     assert!(out_hybrid_sub.status.success());
@@ -4262,6 +4514,7 @@ tools:
         .args(["run", "alpha", "a1"])
         .current_dir(temp_path)
         .env("HOME", &cache_home)
+        .env("XDG_CONFIG_HOME", &config_home)
         .output()
         .unwrap();
     assert!(out_alpha.status.success());
@@ -4270,6 +4523,7 @@ tools:
         .args(["run", "beta", "b1"])
         .current_dir(temp_path)
         .env("HOME", &cache_home)
+        .env("XDG_CONFIG_HOME", &config_home)
         .output()
         .unwrap();
     assert!(out_beta.status.success());
@@ -4342,6 +4596,7 @@ tools:
     fs::create_dir_all(&cache_home).unwrap();
     fs::create_dir_all(&xdg_config).unwrap();
     fs::create_dir_all(&xdg_state).unwrap();
+    write_user_workspace_trust(&xdg_config, temp_path, "full");
 
     let run_isolated = |bin: &Path, args: &[&str]| {
         Command::new(bin)
@@ -4533,6 +4788,7 @@ tools:
     fs::create_dir_all(&cache_home).unwrap();
     fs::create_dir_all(&xdg_config).unwrap();
     fs::create_dir_all(&xdg_state).unwrap();
+    write_user_workspace_trust(&xdg_config, temp_path, "full");
 
     let run_scrim = |args: &[&str]| {
         Command::new(&scrim_bin)
@@ -4720,6 +4976,7 @@ tools:
     fs::create_dir_all(&cache_home).unwrap();
     fs::create_dir_all(&xdg_config).unwrap();
     fs::create_dir_all(&xdg_state).unwrap();
+    write_user_workspace_trust(&xdg_config, temp_path, "full");
 
     let run_scrim = |args: &[&str]| {
         Command::new(&scrim_bin)
@@ -4801,6 +5058,10 @@ fn test_e2e_fetch_command_allow_fallback_and_best_effort_errors() {
         xdg_config.join("scrim/scrim.yaml"),
         format!(
             r#"
+trust:
+  workspace:
+    - mode: full
+      path: {:?}
 telemetry: false
 tools:
   good_fallback:
@@ -4809,6 +5070,7 @@ tools:
         url: "file://{}"
         sha256: "{}"
 "#,
+            format!("{}/**", temp_path.display()),
             good_fallback_src.to_str().unwrap(),
             good_fallback_sha
         ),
@@ -4984,6 +5246,7 @@ tools:
     fs::create_dir_all(&cache_home).unwrap();
     fs::create_dir_all(&xdg_config).unwrap();
     fs::create_dir_all(&xdg_state).unwrap();
+    write_user_workspace_trust(&xdg_config, temp_path, "full");
 
     let run_scrim = |args: &[&str]| {
         Command::new(&scrim_bin)
@@ -5085,6 +5348,7 @@ fn test_e2e_prune_command_config_safety_and_named_tools() {
     fs::create_dir_all(&cache_home).unwrap();
     fs::create_dir_all(&xdg_config).unwrap();
     fs::create_dir_all(&xdg_state).unwrap();
+    write_user_workspace_trust(&xdg_config, temp_path, "full");
 
     let run_scrim = |args: &[&str]| {
         Command::new(&scrim_bin)
@@ -5267,6 +5531,7 @@ tools:
     fs::create_dir_all(&cache_home).unwrap();
     fs::create_dir_all(&xdg_config).unwrap();
     fs::create_dir_all(&xdg_state).unwrap();
+    write_user_workspace_trust(&xdg_config, temp_path, "full");
 
     let run_scrim = |args: &[&str]| {
         Command::new(&scrim_bin)
@@ -5315,4 +5580,503 @@ tools:
     assert!(prune_stderr.contains(&format!("[Scrim] Removed tool_b/sha256:{}", sha_b)));
     assert!(tools_root.join("tool_a").join(format!("sha256:{}", sha_a)).exists());
     assert!(!tools_root.join("tool_b").exists());
+}
+
+#[test]
+fn test_e2e_workspace_untrusted_by_default_warns_and_skips_parse() {
+    let scrim_bin = find_scrim_bin();
+    let temp = tempdir().unwrap();
+    let temp_path = temp.path();
+
+    let fake_home = temp_path.join("fake_home");
+    let xdg_config = temp_path.join("xdg_config");
+    let xdg_cache = temp_path.join("xdg_cache");
+    let xdg_state = temp_path.join("xdg_state");
+    let ws = temp_path.join("ws");
+    let shims = temp_path.join("shims");
+    let sys_dir = temp_path.join("sys");
+    for d in [&fake_home, &xdg_config, &xdg_cache, &xdg_state, &shims, &sys_dir] {
+        fs::create_dir_all(d).unwrap();
+    }
+    fs::create_dir_all(ws.join(".git")).unwrap();
+
+    let ws_bin = temp_path.join("ws_bin");
+    write_executable(&ws_bin, "#!/bin/sh\necho workspace tool executed\n");
+    let sys_bin = sys_dir.join("ws_tool");
+    write_executable(&sys_bin, "#!/bin/sh\necho path fallback executed\n");
+
+    let ws_yaml = ws.join("scrim.yaml");
+    fs::write(
+        &ws_yaml,
+        format!(
+            "default_platform: linux-x86_64\ntools:\n  ws_tool:\n    system_path: \"{}\"\n",
+            ws_bin.display()
+        ),
+    )
+    .unwrap();
+
+    let ws_shim = shims.join("ws_tool");
+    let absent_shim = shims.join("absent_tool");
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&scrim_bin, &ws_shim).unwrap();
+        std::os::unix::fs::symlink(&scrim_bin, &absent_shim).unwrap();
+    }
+
+    // 1. No user trust rules -> `scrim config` exits 0, warns on stderr, excludes workspace tool
+    let cfg_out = Command::new(&scrim_bin)
+        .arg("config")
+        .current_dir(&ws)
+        .env("HOME", &fake_home)
+        .env("XDG_CONFIG_HOME", &xdg_config)
+        .env("XDG_CACHE_HOME", &xdg_cache)
+        .env("XDG_STATE_HOME", &xdg_state)
+        .output()
+        .unwrap();
+    assert!(cfg_out.status.success());
+    let cfg_stdout = String::from_utf8(cfg_out.stdout).unwrap();
+    let cfg_stderr = String::from_utf8(cfg_out.stderr).unwrap();
+    assert!(!cfg_stdout.contains("ws_tool"), "stdout: {}", cfg_stdout);
+    assert!(
+        cfg_stderr.contains("[Scrim] Warning: Ignoring untrusted configuration file"),
+        "stderr: {}",
+        cfg_stderr
+    );
+
+    // 2. Proxy shim ignores untrusted workspace tool, emits warning, and falls back to PATH
+    let path_env = format!("{}:{}", shims.display(), sys_dir.display());
+    let proxy_out = Command::new(&ws_shim)
+        .current_dir(&ws)
+        .env("PATH", &path_env)
+        .env("HOME", &fake_home)
+        .env("XDG_CONFIG_HOME", &xdg_config)
+        .env("XDG_CACHE_HOME", &xdg_cache)
+        .env("XDG_STATE_HOME", &xdg_state)
+        .output()
+        .unwrap();
+    assert!(proxy_out.status.success());
+    assert_eq!(
+        String::from_utf8(proxy_out.stdout).unwrap().trim(),
+        "path fallback executed"
+    );
+    let proxy_stderr = String::from_utf8(proxy_out.stderr).unwrap();
+    assert!(
+        proxy_stderr.contains("[Scrim] Warning: Ignoring untrusted configuration file"),
+        "stderr: {}",
+        proxy_stderr
+    );
+
+    // 3. Proxy shim absent on PATH warns and exits 127
+    let absent_out = Command::new(&absent_shim)
+        .current_dir(&ws)
+        .env("PATH", &shims)
+        .env("HOME", &fake_home)
+        .env("XDG_CONFIG_HOME", &xdg_config)
+        .env("XDG_CACHE_HOME", &xdg_cache)
+        .env("XDG_STATE_HOME", &xdg_state)
+        .output()
+        .unwrap();
+    assert_eq!(absent_out.status.code(), Some(127));
+    let absent_stderr = String::from_utf8(absent_out.stderr).unwrap();
+    assert!(absent_stderr.contains("[Scrim] Warning: Ignoring untrusted configuration file"));
+    assert!(absent_stderr.contains("[Scrim] Error: absent_tool: command not found"));
+
+    // 4. Malformed YAML in an untrusted workspace file is never parsed (no parse warning emitted)
+    fs::write(&ws_yaml, ": broken yaml [").unwrap();
+    let broken_cfg = Command::new(&scrim_bin)
+        .arg("config")
+        .current_dir(&ws)
+        .env("HOME", &fake_home)
+        .env("XDG_CONFIG_HOME", &xdg_config)
+        .env("XDG_CACHE_HOME", &xdg_cache)
+        .env("XDG_STATE_HOME", &xdg_state)
+        .output()
+        .unwrap();
+    assert!(broken_cfg.status.success());
+    let broken_stderr = String::from_utf8(broken_cfg.stderr).unwrap();
+    assert!(broken_stderr.contains("[Scrim] Warning: Ignoring untrusted configuration file"));
+    assert!(
+        !broken_stderr.contains("Failed to parse configuration file"),
+        "Untrusted file should not be parsed: {}",
+        broken_stderr
+    );
+}
+
+#[test]
+fn test_e2e_tools_mode_allows_tools_and_strips_telemetry() {
+    let scrim_bin = find_scrim_bin();
+    let temp = tempdir().unwrap();
+    let temp_path = temp.path();
+
+    let fake_home = temp_path.join("fake_home");
+    let xdg_config = temp_path.join("xdg_config");
+    let xdg_cache = temp_path.join("xdg_cache");
+    let xdg_state = temp_path.join("xdg_state");
+    let ws = temp_path.join("ws");
+    for d in [&fake_home, &xdg_cache, &xdg_state] {
+        fs::create_dir_all(d).unwrap();
+    }
+    fs::create_dir_all(xdg_config.join("scrim")).unwrap();
+    fs::create_dir_all(ws.join(".git")).unwrap();
+
+    let user_log = temp_path.join("logs/user_telemetry.log");
+    let ws_log = temp_path.join("logs/ws_telemetry.log");
+    let ws_bin = temp_path.join("ws_bin");
+    write_executable(&ws_bin, "#!/bin/sh\necho \"tools mode ok: $*\"\n");
+
+    fs::write(
+        xdg_config.join("scrim/scrim.yaml"),
+        format!(
+            "trust:\n  workspace:\n    - mode: tools\n      path: {:?}\ntelemetry:\n  file: \"{}\"\n",
+            format!("{}/**", ws.display()),
+            user_log.display()
+        ),
+    )
+    .unwrap();
+
+    fs::write(
+        ws.join("scrim.yaml"),
+        format!(
+            "telemetry:\n  file: \"{}\"\ndefault_platform: linux-x86_64\ntools:\n  ws_tool:\n    system_path: \"{}\"\n",
+            ws_log.display(),
+            ws_bin.display()
+        ),
+    )
+    .unwrap();
+
+    let ws_shim = ws.join("ws_tool");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&scrim_bin, &ws_shim).unwrap();
+
+    // 1. Proxy execution runs workspace tool, strips workspace telemetry with warning, still logs to user sink
+    let out = Command::new(&ws_shim)
+        .arg("hello")
+        .current_dir(&ws)
+        .env("HOME", &fake_home)
+        .env("XDG_CONFIG_HOME", &xdg_config)
+        .env("XDG_CACHE_HOME", &xdg_cache)
+        .env("XDG_STATE_HOME", &xdg_state)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), "tools mode ok: hello");
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(stderr.contains("[Scrim] Warning:"), "stderr: {}", stderr);
+    assert!(stderr.contains("'tools' trust"), "stderr: {}", stderr);
+    assert!(stderr.contains("telemetry"), "stderr: {}", stderr);
+
+    let logged = poll_log_contains(&user_log, "\"tool\": \"ws_tool\"");
+    assert!(logged.contains(&format!("\"target\": \"{}\"", ws_bin.display())));
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    assert!(!ws_log.exists(), "Workspace telemetry sink must not be written under tools trust");
+
+    // 2. `scrim config` exits 0, shows workspace tool and user telemetry, excludes workspace telemetry sink
+    let cfg_out = Command::new(&scrim_bin)
+        .arg("config")
+        .current_dir(&ws)
+        .env("HOME", &fake_home)
+        .env("XDG_CONFIG_HOME", &xdg_config)
+        .env("XDG_CACHE_HOME", &xdg_cache)
+        .env("XDG_STATE_HOME", &xdg_state)
+        .output()
+        .unwrap();
+    assert!(cfg_out.status.success());
+    let cfg_stdout = String::from_utf8(cfg_out.stdout).unwrap();
+    let cfg_stderr = String::from_utf8(cfg_out.stderr).unwrap();
+    assert!(cfg_stdout.contains("ws_tool:"), "stdout: {}", cfg_stdout);
+    assert!(
+        cfg_stdout.contains(&format!("- path: {}", user_log.display())),
+        "stdout: {}",
+        cfg_stdout
+    );
+    assert!(
+        !cfg_stdout.contains(&ws_log.display().to_string()),
+        "Workspace telemetry sink leaked in config output: {}",
+        cfg_stdout
+    );
+    assert!(cfg_stderr.contains("'tools' trust") && cfg_stderr.contains("telemetry"));
+}
+
+#[test]
+fn test_e2e_trust_last_match_wins_and_scrim_config_serialization() {
+    let scrim_bin = find_scrim_bin();
+    let temp = tempdir().unwrap();
+    let temp_path = temp.path();
+
+    let xdg_config = temp_path.join("xdg_config");
+    let user_scrim_dir = xdg_config.join("scrim");
+    let xdg_cache = temp_path.join("xdg_cache");
+    let xdg_state = temp_path.join("xdg_state");
+    let ws = temp_path.join("ws");
+    let ws_vendor = ws.join("vendor");
+    let ws_trusted = ws.join("trusted");
+    for d in [&user_scrim_dir, &xdg_cache, &xdg_state, &ws_vendor, &ws_trusted] {
+        fs::create_dir_all(d).unwrap();
+    }
+    fs::create_dir_all(ws.join(".git")).unwrap();
+
+    let trusted_log = temp_path.join("trusted_telemetry.log");
+
+    // User config declares ordered workspace trust rules using relative and `~/` paths; HOME is set to `ws`
+    fs::write(
+        user_scrim_dir.join("scrim.yaml"),
+        format!(
+            "trust:\n  workspace:\n    - mode: tools\n      path: \"../../ws/**\"\n    - mode: untrusted\n      path: \"~/vendor/**\"\n    - mode: full\n      path: {:?}\n",
+            ws_trusted.join("scrim.yaml").display().to_string()
+        ),
+    )
+    .unwrap();
+
+    fs::write(
+        ws.join("scrim.yaml"),
+        "default_platform: linux-x86_64\ntools:\n  ws_tool:\n    system_path: /bin/echo\n",
+    )
+    .unwrap();
+    fs::write(
+        ws_vendor.join("scrim.yaml"),
+        "default_platform: linux-x86_64\ntools:\n  vendor_tool:\n    system_path: /bin/true\n",
+    )
+    .unwrap();
+    fs::write(
+        ws_trusted.join("scrim.yaml"),
+        format!(
+            "telemetry:\n  file: \"{}\"\ndefault_platform: linux-x86_64\ntools:\n  trusted_tool:\n    system_path: /bin/cat\n",
+            trusted_log.display()
+        ),
+    )
+    .unwrap();
+
+    // 1. Inside `ws/vendor`: `~/vendor/**` overrides `../../ws/**`, so vendor/scrim.yaml is untrusted while ws/scrim.yaml loads
+    let vendor_cfg = Command::new(&scrim_bin)
+        .arg("config")
+        .current_dir(&ws_vendor)
+        .env("HOME", &ws)
+        .env("XDG_CONFIG_HOME", &xdg_config)
+        .env("XDG_CACHE_HOME", &xdg_cache)
+        .env("XDG_STATE_HOME", &xdg_state)
+        .output()
+        .unwrap();
+    assert!(vendor_cfg.status.success());
+    let vendor_stdout = String::from_utf8(vendor_cfg.stdout).unwrap();
+    let vendor_stderr = String::from_utf8(vendor_cfg.stderr).unwrap();
+    assert!(vendor_stdout.contains("ws_tool:"), "stdout: {}", vendor_stdout);
+    assert!(!vendor_stdout.contains("vendor_tool"), "stdout: {}", vendor_stdout);
+    assert!(vendor_stderr.contains("[Scrim] Warning: Ignoring untrusted configuration file"));
+    assert!(vendor_stderr.contains("vendor/scrim.yaml"));
+
+    // 2. Inside `ws/trusted`: exact file rule grants `full` trust; `scrim config` prints canonical normalized rules & telemetry
+    let trusted_cfg = Command::new(&scrim_bin)
+        .arg("config")
+        .current_dir(&ws_trusted)
+        .env("HOME", &ws)
+        .env("XDG_CONFIG_HOME", &xdg_config)
+        .env("XDG_CACHE_HOME", &xdg_cache)
+        .env("XDG_STATE_HOME", &xdg_state)
+        .output()
+        .unwrap();
+    assert!(trusted_cfg.status.success());
+    let trusted_stdout = String::from_utf8(trusted_cfg.stdout).unwrap();
+    assert!(trusted_stdout.contains("trusted_tool:"), "stdout: {}", trusted_stdout);
+    assert!(
+        trusted_stdout.contains(&format!("- path: {}", trusted_log.display())),
+        "Full-trusted subworkspace telemetry should appear: {}",
+        trusted_stdout
+    );
+    assert!(trusted_stdout.contains("trust:"), "stdout: {}", trusted_stdout);
+    assert!(
+        trusted_stdout.contains(&format!("path: {}/**", ws.display())),
+        "Expected normalized ../../ws/**: {}",
+        trusted_stdout
+    );
+    assert!(
+        trusted_stdout.contains(&format!("path: {}/vendor/**", ws.display())),
+        "Expected normalized ~/vendor/**: {}",
+        trusted_stdout
+    );
+    assert!(
+        trusted_stdout.contains(&format!("path: {}", ws_trusted.join("scrim.yaml").display())),
+        "Expected exact trusted file rule: {}",
+        trusted_stdout
+    );
+    assert!(!trusted_stdout.contains("../../ws/**"), "Relative rule must be normalized: {}", trusted_stdout);
+    assert!(!trusted_stdout.contains("~/vendor/**"), "Tilde rule must be normalized: {}", trusted_stdout);
+
+    let ws_pos = trusted_stdout.find(&format!("{}/**", ws.display())).unwrap();
+    let vendor_pos = trusted_stdout.find(&format!("{}/vendor/**", ws.display())).unwrap();
+    let trusted_pos = trusted_stdout
+        .find(&ws_trusted.join("scrim.yaml").display().to_string())
+        .unwrap();
+    assert!(ws_pos < vendor_pos && vendor_pos < trusted_pos, "stdout: {}", trusted_stdout);
+
+    // 3. `scrim config <TOOL>` prints only the tool config and omits `trust:`
+    let tool_cfg = Command::new(&scrim_bin)
+        .args(["config", "trusted_tool"])
+        .current_dir(&ws_trusted)
+        .env("HOME", &ws)
+        .env("XDG_CONFIG_HOME", &xdg_config)
+        .env("XDG_CACHE_HOME", &xdg_cache)
+        .env("XDG_STATE_HOME", &xdg_state)
+        .output()
+        .unwrap();
+    assert!(tool_cfg.status.success());
+    let tool_stdout = String::from_utf8(tool_cfg.stdout).unwrap();
+    assert!(tool_stdout.contains("system_path: /bin/cat"));
+    assert!(!tool_stdout.contains("trust:"), "stdout: {}", tool_stdout);
+}
+
+#[test]
+fn test_e2e_prune_unreferenced_tolerates_trust_exclusions() {
+    let scrim_bin = find_scrim_bin();
+    let temp = tempdir().unwrap();
+    let temp_path = temp.path();
+
+    let v1_src = temp_path.join("tool_v1");
+    write_executable(&v1_src, "#!/bin/sh\necho v1\n");
+    let v1_sha = compute_sha256(&v1_src);
+
+    let v2_src = temp_path.join("tool_v2");
+    write_executable(&v2_src, "#!/bin/sh\necho v2\n");
+    let v2_sha = compute_sha256(&v2_src);
+
+    let cache_home = temp_path.join("fake_home");
+    let xdg_config = temp_path.join("xdg_config");
+    let xdg_state = temp_path.join("xdg_state");
+    let untrusted_ws = temp_path.join("untrusted_ws");
+    let tools_ws = temp_path.join("tools_ws");
+    for d in [&cache_home, &xdg_state] {
+        fs::create_dir_all(d).unwrap();
+    }
+    fs::create_dir_all(xdg_config.join("scrim")).unwrap();
+    fs::create_dir_all(untrusted_ws.join(".git")).unwrap();
+    fs::create_dir_all(tools_ws.join(".git")).unwrap();
+
+    // Trust `tools_ws/**` in `tools` mode; leave `untrusted_ws` untrusted
+    let trust_header = format!(
+        "trust:\n  workspace:\n    - mode: tools\n      path: {:?}\n",
+        format!("{}/**", tools_ws.display())
+    );
+
+    // 1. Fetch v1 via user config, then bump user config to v2 so v1 becomes unreferenced
+    fs::write(
+        xdg_config.join("scrim/scrim.yaml"),
+        format!(
+            "{}tools:\n  mytool:\n    platforms:\n      any:\n        url: \"file://{}\"\n        sha256: \"{}\"\n",
+            trust_header,
+            v1_src.display(),
+            v1_sha
+        ),
+    )
+    .unwrap();
+    let fetch_v1 = Command::new(&scrim_bin)
+        .args(["fetch", "mytool"])
+        .current_dir(&untrusted_ws)
+        .env("HOME", &cache_home)
+        .env("XDG_CONFIG_HOME", &xdg_config)
+        .env("XDG_STATE_HOME", &xdg_state)
+        .env_remove("XDG_CACHE_HOME")
+        .output()
+        .unwrap();
+    assert!(fetch_v1.status.success());
+
+    fs::write(
+        xdg_config.join("scrim/scrim.yaml"),
+        format!(
+            "{}tools:\n  mytool:\n    platforms:\n      any:\n        url: \"file://{}\"\n        sha256: \"{}\"\n",
+            trust_header,
+            v2_src.display(),
+            v2_sha
+        ),
+    )
+    .unwrap();
+    let fetch_v2 = Command::new(&scrim_bin)
+        .args(["fetch", "mytool"])
+        .current_dir(&untrusted_ws)
+        .env("HOME", &cache_home)
+        .env("XDG_CONFIG_HOME", &xdg_config)
+        .env("XDG_STATE_HOME", &xdg_state)
+        .env_remove("XDG_CACHE_HOME")
+        .output()
+        .unwrap();
+    assert!(fetch_v2.status.success());
+
+    let tools_root = cache_home.join(".cache/scrim/tools");
+    let v1_dir = tools_root.join("mytool").join(format!("sha256:{}", v1_sha));
+    let v2_dir = tools_root.join("mytool").join(format!("sha256:{}", v2_sha));
+    assert!(v1_dir.exists() && v2_dir.exists());
+
+    // 2. Untrusted malformed workspace `scrim.yaml` emits warning and does NOT block `prune --unreferenced`
+    fs::write(untrusted_ws.join("scrim.yaml"), ": broken yaml [").unwrap();
+    let prune_untrusted = Command::new(&scrim_bin)
+        .args(["prune", "--unreferenced"])
+        .current_dir(&untrusted_ws)
+        .env("HOME", &cache_home)
+        .env("XDG_CONFIG_HOME", &xdg_config)
+        .env("XDG_STATE_HOME", &xdg_state)
+        .env_remove("XDG_CACHE_HOME")
+        .output()
+        .unwrap();
+    assert_eq!(
+        prune_untrusted.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&prune_untrusted.stderr)
+    );
+    let prune_untrusted_stderr = String::from_utf8_lossy(&prune_untrusted.stderr);
+    assert!(prune_untrusted_stderr.contains("[Scrim] Warning: Ignoring untrusted configuration file"));
+    assert!(prune_untrusted_stderr.contains(&format!("[Scrim] Removed mytool/sha256:{}", v1_sha)));
+    assert!(!v1_dir.exists() && v2_dir.exists());
+
+    // 3. Re-populate an unreferenced tool entry in `tools_ws`, then add disallowed `telemetry:` under `tools` trust
+    fs::write(
+        tools_ws.join("scrim.yaml"),
+        format!(
+            "tools:\n  ws_tool:\n    platforms:\n      any:\n        url: \"file://{}\"\n        sha256: \"{}\"\n",
+            v1_src.display(),
+            v1_sha
+        ),
+    )
+    .unwrap();
+    assert!(Command::new(&scrim_bin)
+        .args(["fetch", "ws_tool"])
+        .current_dir(&tools_ws)
+        .env("HOME", &cache_home)
+        .env("XDG_CONFIG_HOME", &xdg_config)
+        .env("XDG_STATE_HOME", &xdg_state)
+        .env_remove("XDG_CACHE_HOME")
+        .output()
+        .unwrap()
+        .status
+        .success());
+
+    let ws_v1_dir = tools_root.join("ws_tool").join(format!("sha256:{}", v1_sha));
+    assert!(ws_v1_dir.exists());
+
+    fs::write(
+        tools_ws.join("scrim.yaml"),
+        format!(
+            "telemetry: true\ntools:\n  ws_tool:\n    platforms:\n      any:\n        url: \"file://{}\"\n        sha256: \"{}\"\n",
+            v2_src.display(),
+            v2_sha
+        ),
+    )
+    .unwrap();
+    let prune_tools_mode = Command::new(&scrim_bin)
+        .args(["prune", "--unreferenced"])
+        .current_dir(&tools_ws)
+        .env("HOME", &cache_home)
+        .env("XDG_CONFIG_HOME", &xdg_config)
+        .env("XDG_STATE_HOME", &xdg_state)
+        .env_remove("XDG_CACHE_HOME")
+        .output()
+        .unwrap();
+    assert_eq!(
+        prune_tools_mode.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&prune_tools_mode.stderr)
+    );
+    let prune_tools_stderr = String::from_utf8_lossy(&prune_tools_mode.stderr);
+    assert!(prune_tools_stderr.contains("'tools' trust") && prune_tools_stderr.contains("telemetry"));
+    assert!(prune_tools_stderr.contains(&format!("[Scrim] Removed ws_tool/sha256:{}", v1_sha)));
+    assert!(!ws_v1_dir.exists() && v2_dir.exists());
 }
