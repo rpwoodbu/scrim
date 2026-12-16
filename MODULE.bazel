@@ -11,6 +11,8 @@ rust.toolchain(
     extra_target_triples = [
         "x86_64-unknown-linux-musl",
         "aarch64-unknown-linux-musl",
+        "aarch64-apple-darwin",
+        "x86_64-apple-darwin",
     ],
     versions = ["1.98.1"],
 )
@@ -117,7 +119,14 @@ crate.spec(
     package = "globset",
     version = "0.4",
 )
-crate.from_specs()
+crate.from_specs(
+    supported_platform_triples = [
+        "x86_64-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu",
+        "aarch64-apple-darwin",
+        "x86_64-apple-darwin",
+    ],
+)
 use_repo(crate, "crates")
 
 bazel_dep(name = "llvm", version = "0.8.19")

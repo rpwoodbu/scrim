@@ -19,7 +19,7 @@
 - **Reliability**: Failures in telemetry or other auxiliary tasks must never block or prevent tool execution.
 - **YAGNI (You Aren't Gonna Need It)**: Favor simplicity and minimal configuration. Avoid preemptive abstractions until they are strictly required.
 - **DRY (Don't Repeat Yourself)**: Avoid duplicating logic or configuration; centralize shared behavior.
-- **No Global State**: Library modules MUST NOT read or mutate process-global state (e.g., environment variables). All global state (such as `HOME`, `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, `XDG_STATE_HOME`, and `PATH`) MUST be captured at the application entrypoint and passed to internal logic via explicit parameters to ensure modularity, thread safety, and testability.
+- **No Global State**: Library modules MUST NOT read or mutate process-global state (e.g., environment variables). All global state (such as `HOME`, `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, `XDG_STATE_HOME`, `PATH`, and `SSL_CERT_FILE`) MUST be captured at the application entrypoint and passed to internal logic via explicit parameters to ensure modularity, thread safety, and testability.
 
 ## UX
 
@@ -313,6 +313,7 @@ When a command (e.g., `node`) is invoked, Scrim follows this resolution logic:
             1. Leading `~` (`~` or `~/...`) expands using `home_dir` (`$HOME` captured in `AppEnvironment`).
             2. Relative paths resolve relative to the directory containing the configuration file declaring the rule (matching `imports` semantics and enabling portable parent-workspace rules such as `services/**`).
             3. `.` and `..` components are collapsed lexically.
+            4. **macOS System Prefix Equivalence (macOS only)**: Because `/tmp`, `/var`, and `/etc` are standard OS symlinks to `/private/tmp`, `/private/var`, and `/private/etc` on macOS while `getcwd()` returns `/private/...`, trust pattern matching and layer deduplication on macOS lexically map leading `/tmp`, `/var`, and `/etc` (exact or followed by `/`) to `/private/tmp`, `/private/var`, and `/private/etc` without filesystem syscalls. Canonical `scrim config` serialization preserves the user's lexically normalized rule paths without injecting `/private`.
           - **Explicit Globs Required (No Trailing-Slash Shorthand)**: Patterns ending in `/`, empty `path: ""`, invalid glob syntax, or leading `~` when `$HOME` is unset are rejected per Global Settings Fault Tolerance: Scrim emits an attributed warning on `stderr` and discards only the invalid rule entry, keeping remaining valid rules intact.
           - **`XDG_CONFIG_HOME` Interaction**: `trust.user` rules match against `<resolved_config_dir>/scrim/scrim.yaml`. _Carte blanche_ `trust.user` matches any `XDG_CONFIG_HOME` path; when `system` specifies path-based `trust.user` rules (e.g., `~/.config/scrim/scrim.yaml`), any non-matching user config path (such as via a custom `XDG_CONFIG_HOME`) falls back to the layer default (`untrusted`).
         - **Rule Evaluation Order (Last Match Wins)**:
@@ -437,7 +438,7 @@ When a command (e.g., `node`) is invoked, Scrim follows this resolution logic:
         - **Concurrency Safety & Cache Poisoning**: To prevent multiple Scrim processes from corrupting the cache or using a partially downloaded file, downloads are written to a temporary file (`tempfile::NamedTempFile`) inside `<resolved_cache_dir>/tools/<cache_tool_name>/` (with temporary unpack directories created in the same parent) and only atomically persisted to the final cache destination upon successful verification.
         - **LRU Timestamp Tracking (`mtime` on `.url`)**: The modification time (`mtime`) of `<digest_algorithm>:<digest_value>.url` serves as the cache entry's last-used (LRU) timestamp for `scrim prune --older-than`. It is initialized when `.url` is written on fetch, refreshed synchronously on `scrim fetch` cache hits, and refreshed post-fork in the background auxiliary child whenever a cached tool is executed (keeping LRU updates completely off the execution hot path).
         - **Streaming Hash Optimization**: To maximize performance during fetching, the cryptographic digest is computed in memory via a custom streaming writer concurrently with the download stream, completely eliminating the penalty of double-reading the payload from disk.
-        - **System & Custom Root Certificate Support (TLS / Proxies)**: To support enterprise networks, corporate TLS inspection/intercepting proxies, and hermetic sandboxes, tool downloads over HTTPS respect host system trust stores and custom certificate authorities specified via standard environment variables (such as `SSL_CERT_FILE` or system CA bundles like `/etc/ssl/certs/ca-certificates.crt`). The HTTP fetching client (`ureq`) is configured with the `platform-verifier` feature and `RootCerts::PlatformVerifier` instead of relying solely on hardcoded Mozilla WebPKI roots, ensuring certificates issued by internal corporate CAs or proxy interceptors are properly validated.
+        - **System & Custom Root Certificate Support (TLS / Proxies)**: To support enterprise networks, corporate TLS inspection/intercepting proxies, and hermetic sandboxes, tool downloads over HTTPS respect host system trust stores and custom certificate authorities specified via `SSL_CERT_FILE` (or system CA bundles / OS trust stores such as `/etc/ssl/certs/ca-certificates.crt` on Linux and Keychain on macOS). `SSL_CERT_FILE` is captured at the application entrypoint (`AppEnvironment`) and passed explicitly to the fetcher; when set and non-empty, Scrim loads PEM root certificates from that file into `ureq`'s `RootCerts::Specific` (ensuring consistent `SSL_CERT_FILE` support on both Linux and macOS, since `rustls-platform-verifier`'s Apple `SecTrust` backend does not consult `SSL_CERT_FILE`). When unset or empty, `ureq` is configured with the `platform-verifier` feature and `RootCerts::PlatformVerifier` to validate certificates against the host OS trust store.
         - **IPv4 & IPv6 Dual-Stack Support**: The HTTP fetching client supports both IPv4 and IPv6 network connectivity, resolving dual-stack endpoints and handling IPv6 literal addresses in URLs (e.g., `http://[::1]:<port>/...`).
         - **Archive Format Support**: Scrim supports compressed archives and packages for fetched tools, automatically recognized by file extension (ignoring URL query parameters):
             - **Gzip-compressed tar archives**: `.tar.gz`, `.tgz` (decompressed via `flate2` and extracted via `tar`).
@@ -490,11 +491,11 @@ Scrim avoids heavy external logging crates. Instead, it uses a lightweight, inte
 
 ### CI/CD
 CI and releases are automated via GitHub Actions.
-- The pipeline triggers on pushes to the `main` branch as well as on version tags (e.g., `v*`).
-- Pushes to `main` build and test the codebase to validate commits and maintain warm Bazel caches (Bazelisk, repository, and disk cache) on the default branch scope.
-- It runs all tests, including unit, integration, and manual performance validation tests, ensuring regressions are not published.
-- It builds statically linked Linux release binaries for both `linux-x86_64` and `linux-aarch64` using Bazel with workspace stamping enabled (`--stamp`).
-- The binaries are published as GitHub Release artifacts (`scrim-linux-x86_64` and `scrim-linux-aarch64`) alongside the source code only when triggered by a version tag.
+- The pipeline triggers on branch pushes as well as on version tags (e.g., `v*`).
+- Branch pushes build and test the codebase to validate commits and maintain warm Bazel caches (Bazelisk, repository, and disk cache).
+- It runs all unit and integration tests on both Linux and Darwin runners, and runs the manual performance validation test on Linux runners, ensuring regressions are not published.
+- It builds statically linked Linux release binaries for `linux-x86_64` and `linux-aarch64`, and Darwin release binaries for `darwin-arm64` and `darwin-x86_64` using Bazel with workspace stamping enabled (`--stamp`), uploading the binaries as GitHub Actions workflow artifacts (`scrim-linux`, `scrim-darwin`) on every run.
+- The binaries are published as GitHub Release artifacts (`scrim-linux-x86_64`, `scrim-linux-aarch64`, `scrim-darwin-arm64`, and `scrim-darwin-x86_64`) alongside the source code only when triggered by a version tag.
 - Build status for `main` is tracked via a workflow status badge in `README.md`.
 
 ### Directory Layout
@@ -510,20 +511,20 @@ The project enforces the following prescriptive layout:
 Performance is a primary design goal. To ensure Scrim remains thin and fast, we will implement rigorous performance monitoring.
 
 ### Performance Thresholds
-- **Hot Path Overhead**: The net time added by Scrim (above executing the target binary directly) when a tool is already resolved (no fetch required) should be **< 2ms** on a realistic 50-tool configuration on an unthrottled CPU. This ensures that when tools are called in rapid, repeated succession (such as during builds), the cumulative overhead remains negligible.
+- **Hot Path Overhead**: The net time added by Scrim (above executing the target binary directly) when a tool is already resolved (no fetch required) should be **< 2ms** on a realistic 50-tool configuration on an unthrottled CPU. This ensures that when tools are called in rapid, repeated succession (such as during builds), the cumulative overhead remains negligible. This threshold is currently enforced in CI on Linux (`opt + musl` static binary); reducing macOS dynamic-linking and code-signing startup overhead to meet the threshold on Darwin is tracked under [Future Work](#future-work).
 
 ### Microbenchmarks
 - We use `criterion` to measure both isolated subsystems and End-to-End (E2E) hot-path proxy overhead:
     - **Config resolution (`config_resolution`)**: Layered discovery across user config (with `imports` and workspace trust), upward workspace search stopping at a `.git` boundary, and merging.
     - **Config parsing (`config_parsing_minimal`, `config_parsing_realistic`)**: YAML deserialization and file-scoped normalization for both a minimal (2-tool) config and a realistic 50-tool multi-platform config, exercising the release allocator behavior.
     - **Tool resolution (`resolve_tool`)**: Resolving a templated tool across a multi-platform configuration.
-    - **E2E minimal shim overhead (`e2e_shim_minimal`)**: Net time added by Scrim proxying `/bin/true` via a 1-tool `system_path` configuration (user config trusting the workspace fixture) with telemetry disabled (baseline shim floor).
-    - **E2E realistic shim overhead (`e2e_shim_realistic`)**: Net time added by Scrim proxying a cached fetched binary (`/bin/true` copy + verified `.url` file) resolved via a `template` across layered user (which trusts the benchmark workspace fixture) + imported (50-tool) + nested workspace configs with a `.git` boundary and **file telemetry enabled** (writing to an isolated temporary log file, verifying telemetry does not regress hot-path latency).
+    - **E2E minimal shim overhead (`e2e_shim_minimal`)**: Net time added by Scrim proxying the host `true` binary (`/bin/true` on Linux, `/usr/bin/true` on macOS) via a 1-tool `system_path` configuration (user config trusting the workspace fixture) with telemetry disabled (baseline shim floor).
+    - **E2E realistic shim overhead (`e2e_shim_realistic`)**: Net time added by Scrim proxying a cached fetched binary (host `true` binary copy + verified `.url` file) resolved via a `template` across layered user (which trusts the benchmark workspace fixture) + imported (50-tool) + nested workspace configs with a `.git` boundary and **file telemetry enabled** (writing to an isolated temporary log file, verifying telemetry does not regress hot-path latency).
 - **Measurement Methodology & Isolation**:
-    - E2E benchmarks measure **net added overhead** (`shim - direct`) using paired, interleaved executions inside Criterion's `iter_custom` (alternating direct `/bin/true` and shim runs within each measurement batch, alternating execution order across iterations, and accumulating `shim_duration - direct_duration`). This cancels process-spawn baseline cost and prevents CPU frequency or load drift between baseline and shim measurements.
+    - E2E benchmarks measure **net added overhead** (`shim - direct`) using paired, interleaved executions inside Criterion's `iter_custom` (alternating direct host `true` and shim runs within each measurement batch, alternating execution order across iterations, and accumulating `shim_duration - direct_duration`). This cancels process-spawn baseline cost and prevents CPU frequency or load drift between baseline and shim measurements.
     - All benchmarks run in isolated temporary environments with explicit `HOME`, `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, `XDG_STATE_HOME`, and `.git` boundaries so host configuration, caches, and telemetry logs never influence results or leak outside the fixture.
 - **Release-Representative Build**:
-    - Benchmarks and performance validation MUST execute against an optimized (`-c opt`), statically linked `musl` build (`//:musl_host`) matching Linux release binaries, rather than `fastbuild` or `glibc`. This is enforced automatically in Bazel via a build configuration transition on the benchmark binary dependency of the performance validation test, while keeping standard unit and integration tests fast under default test settings.
+    - Benchmarks and performance validation MUST execute against an optimized (`-c opt`), release-representative build matching the host OS's shipping binaries: statically linked `musl` (`//:musl_host`) on Linux, and `-c opt` on the host platform on macOS. This is enforced automatically in Bazel via a platform-aware build configuration transition on the benchmark binary dependency of the performance validation test, while keeping standard unit and integration tests fast under default test settings.
 - Benchmarks are integrated into the Bazel build pipeline.
 
 ### Testing Strategy
@@ -533,7 +534,7 @@ Performance is a primary design goal. To ensure Scrim remains thin and fast, we 
     - Missing configurations (falling back to global defaults).
     - Failed fetches and fallback behavior.
 - **Telemetry Validation**: Tests to ensure that telemetry failure never impacts the main execution flow.
-- **Performance Threshold Validation**: There must be a separate "manual" test target (tagged `manual` and `exclusive` to ensure isolated execution without noise from concurrent actions) which builds and runs the `criterion` benchmark suite in `-c opt` static `musl` mode, prints a summary of all benchmark results (`median` and `mean`), and automatically fails if the median net added overhead of `e2e_shim_realistic` exceeds the `< 2ms` threshold.
+- **Performance Threshold Validation**: There must be a separate "manual" test target (tagged `manual` and `exclusive` to ensure isolated execution without noise from concurrent actions) which builds and runs the `criterion` benchmark suite in `-c opt` release-representative mode (`musl` on Linux, host platform on macOS), prints a summary of all benchmark results (`median` and `mean`), and automatically fails if the median net added overhead of `e2e_shim_realistic` exceeds the `< 2ms` threshold.
 
 ### Bug Regression Testing
 - **Regression Prevention**: If a bug is discovered, a dedicated regression test must be written that clearly reproduces and elucidates the bug, ensuring it never returns.
@@ -543,7 +544,7 @@ Performance is a primary design goal. To ensure Scrim remains thin and fast, we 
 - **Home Directory Search Boundary**: Stop upward directory traversal for `scrim.yaml` at `$HOME` to prevent scanning system directories when outside of a repository.
 - **Additional Telemetry Sinks**: Extend `telemetry` with additional non-file sink types (e.g., HTTP/OTLP endpoints or external command hooks) alongside `file`.
 - **Configurable `file` Telemetry Format**: Support configuring the format and fields written by `file` telemetry sinks rather than hardcoding the JSON fields.
-- **macOS Releases**: Support for building and releasing binaries for macOS (e.g., Apple Silicon / Intel).
+- **macOS Startup Performance & Code Signing**: Investigate and reduce macOS per-invocation process-launch overhead—including Apple Developer ID code signing/notarization for release binaries and avoiding eager dynamic linkage of `Security.framework`/`CoreFoundation.framework` on the hot path—so Darwin meets the `< 2ms` hot-path threshold and enables CI performance validation on macOS.
 
 [xdg-basedir]: https://specifications.freedesktop.org/basedir/0.8/ "XDG Base Directory Specification (version 0.8)"
 [posix-shell-exit]: https://pubs.opengroup.org/onlinepubs/9699919799/utilities/V3_chap02.html#tag_18_08_02 "IEEE Std 1003.1-2017 (POSIX.1) Shell Command Language - Exit Status for Commands"

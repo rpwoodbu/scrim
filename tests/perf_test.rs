@@ -89,7 +89,7 @@ fn test_performance_threshold() {
         "e2e_shim_realistic",
     ];
 
-    println!("\n=== Benchmark Summary (opt + musl) ===");
+    println!("\n=== Benchmark Summary ===");
     println!("{:<28} {:>12} {:>12}", "Benchmark", "Median", "Mean");
     for name in benchmarks {
         let (median_ns, mean_ns) = read_estimates(&criterion_home, name);

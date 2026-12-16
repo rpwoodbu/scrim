@@ -1,9 +1,10 @@
+use std::borrow::Cow;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use trust::{
-    compile_trust_rule, compile_trust_rules, normalize_lexical_path, ConfigLayer, TrustConfig,
-    TrustMode, TrustPolicy, TrustRule,
+    compile_trust_rule, compile_trust_rules, map_macos_system_prefix, normalize_for_matching,
+    normalize_lexical_path, ConfigLayer, TrustConfig, TrustMode, TrustPolicy, TrustRule,
 };
 
 #[test]
@@ -917,4 +918,254 @@ fn test_fast_path_matchers_exact_equivalence_with_globset() {
         None,
     );
     assert!(invalid.is_err());
+}
+
+#[test]
+fn test_map_macos_system_prefix() {
+    let mapped_cases = [
+        ("/tmp", "/private/tmp"),
+        ("/tmp/a/b", "/private/tmp/a/b"),
+        ("/var", "/private/var"),
+        ("/var/folders/x/scrim.yaml", "/private/var/folders/x/scrim.yaml"),
+        ("/etc", "/private/etc"),
+        ("/etc/scrim/scrim.yaml", "/private/etc/scrim/scrim.yaml"),
+    ];
+    for (input, expected) in mapped_cases {
+        let res = map_macos_system_prefix(Path::new(input));
+        assert!(
+            matches!(res, Cow::Owned(_)),
+            "Expected Cow::Owned for '{}'",
+            input
+        );
+        assert_eq!(res.as_ref(), Path::new(expected));
+    }
+
+    let unchanged_cases = [
+        "/private/tmp/a",
+        "/private/var/folders/x",
+        "/private/etc/scrim/scrim.yaml",
+        "/tmp2/a",
+        "/var-other/a",
+        "/etcetera/a",
+        "/Users/alice/work",
+        "tmp/relative",
+        "/",
+    ];
+    for input in unchanged_cases {
+        let res = map_macos_system_prefix(Path::new(input));
+        assert!(
+            matches!(res, Cow::Borrowed(_)),
+            "Expected Cow::Borrowed for '{}', got {:?}",
+            input,
+            res
+        );
+        assert_eq!(res.as_ref(), Path::new(input));
+    }
+}
+
+#[test]
+fn test_macos_system_prefix_trust_policy_behavior() {
+    let rules = [
+        (
+            "exact_single_segment",
+            "/var",
+            "/etc/scrim",
+            None,
+            "/var",
+            "/var",
+            "/private/var",
+        ),
+        (
+            "exact",
+            "/var/folders/x/scrim.yaml",
+            "/etc/scrim",
+            None,
+            "/var/folders/x/scrim.yaml",
+            "/var/folders/x/scrim.yaml",
+            "/private/var/folders/x/scrim.yaml",
+        ),
+        (
+            "reverse_exact",
+            "/private/var/folders/x/scrim.yaml",
+            "/etc/scrim",
+            None,
+            "/private/var/folders/x/scrim.yaml",
+            "/var/folders/x/scrim.yaml",
+            "/private/var/folders/x/scrim.yaml",
+        ),
+        (
+            "prefix_tree_var",
+            "/var/folders/x/**",
+            "/etc/scrim",
+            None,
+            "/var/folders/x/**",
+            "/var/folders/x/a/scrim.yaml",
+            "/private/var/folders/x/a/scrim.yaml",
+        ),
+        (
+            "prefix_tree_tmp",
+            "/tmp/**",
+            "/etc/scrim",
+            None,
+            "/tmp/**",
+            "/tmp/a/scrim.yaml",
+            "/private/tmp/a/scrim.yaml",
+        ),
+        (
+            "reverse_prefix_tree_tmp",
+            "/private/tmp/**",
+            "/etc/scrim",
+            None,
+            "/private/tmp/**",
+            "/tmp/a/scrim.yaml",
+            "/private/tmp/a/scrim.yaml",
+        ),
+        (
+            "prefix_tree_tilde",
+            "~/sub/**",
+            "/etc/scrim",
+            Some("/var/folders/x"),
+            "/var/folders/x/sub/**",
+            "/var/folders/x/sub/scrim.yaml",
+            "/private/var/folders/x/sub/scrim.yaml",
+        ),
+        (
+            "relative_clamped_root",
+            "../var/scrim.yaml",
+            "/",
+            None,
+            "/var/scrim.yaml",
+            "/var/scrim.yaml",
+            "/private/var/scrim.yaml",
+        ),
+        (
+            "glob",
+            "/var/folders/*/scrim.yaml",
+            "/etc/scrim",
+            None,
+            "/var/folders/*/scrim.yaml",
+            "/var/folders/x/scrim.yaml",
+            "/private/var/folders/x/scrim.yaml",
+        ),
+        (
+            "root_tree",
+            "/**",
+            "/etc/scrim",
+            None,
+            "/**",
+            "/var/folders/x/scrim.yaml",
+            "/private/var/folders/x/scrim.yaml",
+        ),
+    ];
+
+    for (label, raw, base_dir, home_dir, expected_norm, unprefixed, prefixed) in rules {
+        let compiled = compile_trust_rule(
+            &TrustRule {
+                mode: TrustMode::Tools,
+                path: Some(raw.to_string()),
+            },
+            Path::new(base_dir),
+            home_dir.map(Path::new),
+        )
+        .unwrap();
+
+        assert_eq!(
+            compiled.to_trust_rule().path.as_deref(),
+            Some(expected_norm),
+            "Serialized rule path must not inject /private for '{}'",
+            label
+        );
+
+        let mut policy = TrustPolicy::new(false);
+        policy.extend_workspace_rules([compiled.clone()]);
+
+        let reverse_rule = expected_norm.starts_with("/private/");
+        if !reverse_rule {
+            assert!(compiled.matches(Path::new(unprefixed)), "{}", label);
+            assert_eq!(
+                policy.evaluate(ConfigLayer::Workspace, Path::new(unprefixed)),
+                TrustMode::Tools,
+                "{}",
+                label
+            );
+        } else {
+            assert!(compiled.matches(Path::new(prefixed)), "{}", label);
+            assert_eq!(
+                policy.evaluate(ConfigLayer::Workspace, Path::new(prefixed)),
+                TrustMode::Tools,
+                "{}",
+                label
+            );
+        }
+
+        let target = if reverse_rule { unprefixed } else { prefixed };
+        if cfg!(target_os = "macos") {
+            assert!(
+                compiled.matches(Path::new(target)),
+                "Expected macOS equivalence for '{}' on '{}'",
+                label,
+                target
+            );
+            assert_eq!(
+                policy.evaluate(ConfigLayer::Workspace, Path::new(target)),
+                TrustMode::Tools,
+                "Expected TrustPolicy macOS equivalence for '{}' on '{}'",
+                label,
+                target
+            );
+        } else if label != "root_tree" {
+            assert!(
+                !compiled.matches(Path::new(target)),
+                "Linux must not equate '{}' with '{}'",
+                label,
+                target
+            );
+            assert_eq!(
+                policy.evaluate(ConfigLayer::Workspace, Path::new(target)),
+                TrustMode::Untrusted,
+                "Linux TrustPolicy must not equate '{}' with '{}'",
+                label,
+                target
+            );
+        }
+    }
+
+    // Boundary checks for single-segment Exact (/var) and PrefixTree (/tmp/**)
+    let exact_var = compile_trust_rule(
+        &TrustRule {
+            mode: TrustMode::Tools,
+            path: Some("/var".to_string()),
+        },
+        Path::new("/etc/scrim"),
+        None,
+    )
+    .unwrap();
+    assert!(!exact_var.matches(Path::new("/var/a")));
+    assert!(!exact_var.matches(Path::new("/private/var/a")));
+
+    let tmp_tree = compile_trust_rule(
+        &TrustRule {
+            mode: TrustMode::Tools,
+            path: Some("/tmp/**".to_string()),
+        },
+        Path::new("/etc/scrim"),
+        None,
+    )
+    .unwrap();
+    assert!(!tmp_tree.matches(Path::new("/tmp")));
+    assert!(!tmp_tree.matches(Path::new("/private/tmp")));
+    assert!(!tmp_tree.matches(Path::new("/private/tmp2/a/scrim.yaml")));
+
+    // normalize_for_matching applies lexical normalization before macOS prefix mapping
+    let dot_norm = normalize_for_matching(Path::new("/foo/../var/./scrim.yaml"));
+    let escaped_norm = normalize_for_matching(Path::new("/var/../foo/scrim.yaml"));
+    let etc_norm = normalize_for_matching(Path::new("/etc/scrim/scrim.yaml"));
+    assert_eq!(escaped_norm, Path::new("/foo/scrim.yaml"));
+    if cfg!(target_os = "macos") {
+        assert_eq!(dot_norm, Path::new("/private/var/scrim.yaml"));
+        assert_eq!(etc_norm, Path::new("/private/etc/scrim/scrim.yaml"));
+    } else {
+        assert_eq!(dot_norm, Path::new("/var/scrim.yaml"));
+        assert_eq!(etc_norm, Path::new("/etc/scrim/scrim.yaml"));
+    }
 }

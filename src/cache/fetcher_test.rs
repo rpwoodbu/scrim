@@ -590,6 +590,7 @@ fn test_fetch_tool_with_status_reports_fetched_then_cache_hit() {
         &sha256,
         None,
         &base_cache,
+        None,
     )
     .unwrap();
     assert!(first.fetched, "First fetch should report fetched = true");
@@ -606,6 +607,7 @@ fn test_fetch_tool_with_status_reports_fetched_then_cache_hit() {
         &sha256,
         None,
         &base_cache,
+        None,
     )
     .unwrap();
     assert!(!second.fetched, "Cache hit should report fetched = false");
@@ -647,6 +649,7 @@ fn test_fetch_tool_with_status_refreshes_stale_url_mtime_when_url_present() {
         &sha256,
         None,
         &base_cache,
+        None,
     )
     .unwrap();
 
@@ -657,5 +660,127 @@ fn test_fetch_tool_with_status_refreshes_stale_url_mtime_when_url_present() {
     assert!(
         refreshed > backdated,
         "Fresh fetch must advance pre-existing stale .url mtime"
+    );
+}
+
+#[test]
+fn test_fetch_tool_https_with_ssl_cert_file() {
+    let temp = tempdir().unwrap();
+    let temp_path = temp.path();
+
+    let payload = b"#!/bin/sh\necho https_ok\n".to_vec();
+    let payload_src = temp_path.join("payload");
+    fs::write(&payload_src, &payload).unwrap();
+    let sha256 = sha256_file(&payload_src);
+
+    let (port, handle) = test_helpers::start_mock_https_server(payload, 2);
+    let url = format!("https://127.0.0.1:{}/tool", port);
+    let ca_cert_file = temp_path.join("ca.crt");
+    fs::write(&ca_cert_file, test_helpers::TEST_CA_CERT_PEM).unwrap();
+    let base_cache = temp_path.join("fake_home/.cache/scrim");
+
+    let err = fetch_tool_with_status(
+        "https_tool",
+        "https_tool",
+        &url,
+        "sha256",
+        &sha256,
+        None,
+        &base_cache,
+        None,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        err.contains("UnknownIssuer")
+            || (cfg!(target_os = "macos") && err.contains("invalid peer certificate")),
+        "Expected TLS verification error without ssl_cert_file, got: {}",
+        err
+    );
+
+    let outcome = fetch_tool_with_status(
+        "https_tool",
+        "https_tool",
+        &url,
+        "sha256",
+        &sha256,
+        None,
+        &base_cache,
+        Some(&ca_cert_file),
+    )
+    .unwrap();
+    assert!(outcome.fetched);
+    assert!(outcome.path.exists());
+
+    let _ = handle.join();
+}
+
+#[test]
+fn test_fetch_tool_https_invalid_ssl_cert_file() {
+    let temp = tempdir().unwrap();
+    let temp_path = temp.path();
+    let base_cache = temp_path.join("fake_home/.cache/scrim");
+
+    let missing_ca = temp_path.join("missing.crt");
+    let err_missing = fetch_tool_with_status(
+        "https_tool",
+        "https_tool",
+        "https://127.0.0.1:1/tool",
+        "sha256",
+        "0000",
+        None,
+        &base_cache,
+        Some(&missing_ca),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        err_missing.contains("Failed to read SSL_CERT_FILE"),
+        "Unexpected error for missing SSL_CERT_FILE: {}",
+        err_missing
+    );
+
+    let empty_ca = temp_path.join("empty.crt");
+    fs::write(&empty_ca, "not a pem certificate").unwrap();
+    let err_empty = fetch_tool_with_status(
+        "https_tool",
+        "https_tool",
+        "https://127.0.0.1:1/tool",
+        "sha256",
+        "0000",
+        None,
+        &base_cache,
+        Some(&empty_ca),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        err_empty.contains("contains no PEM certificates"),
+        "Unexpected error for empty SSL_CERT_FILE: {}",
+        err_empty
+    );
+
+    let bad_pem_ca = temp_path.join("bad_pem.crt");
+    fs::write(
+        &bad_pem_ca,
+        "-----BEGIN CERTIFICATE-----\n!!!invalid_base64!!!\n-----END CERTIFICATE-----\n",
+    )
+    .unwrap();
+    let err_bad_pem = fetch_tool_with_status(
+        "https_tool",
+        "https_tool",
+        "https://127.0.0.1:1/tool",
+        "sha256",
+        "0000",
+        None,
+        &base_cache,
+        Some(&bad_pem_ca),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        err_bad_pem.contains("Failed to parse PEM certificate from SSL_CERT_FILE"),
+        "Unexpected error for malformed PEM SSL_CERT_FILE: {}",
+        err_bad_pem
     );
 }

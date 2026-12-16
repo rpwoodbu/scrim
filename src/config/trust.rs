@@ -1,5 +1,6 @@
 use globset::{Glob, GlobBuilder, GlobMatcher};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::ffi::OsString;
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
@@ -353,6 +354,57 @@ pub fn normalize_lexical_path(path: &Path) -> PathBuf {
     build_path_from_parts(has_root, &parts)
 }
 
+/// Maps macOS's built-in root system symlinks (`/tmp`, `/var`, `/etc`) to their
+/// `/private/...` equivalents purely lexically (no filesystem syscalls).
+///
+/// Expects a lexically normalized input path. Only rooted paths whose first component is
+/// literally `tmp`, `var`, or `etc` are rewritten; `/private/...`, sibling names (`/tmp2`,
+/// `/var-other`), and relative paths are returned borrowed without allocation.
+pub fn map_macos_system_prefix(path: &Path) -> Cow<'_, Path> {
+    let mut comps = path.components();
+    if matches!(comps.next(), Some(Component::RootDir)) {
+        if let Some(Component::Normal(first)) = comps.next() {
+            if first == "tmp" || first == "var" || first == "etc" {
+                let mut out = PathBuf::from("/private");
+                out.push(first);
+                for c in comps {
+                    out.push(c.as_os_str());
+                }
+                return Cow::Owned(out);
+            }
+        }
+    }
+    Cow::Borrowed(path)
+}
+
+/// Normalizes a path lexically for layer deduplication and trust matching,
+/// additionally mapping macOS's built-in `/tmp`, `/var`, and `/etc` prefixes to
+/// `/private/...` on macOS only.
+pub fn normalize_for_matching(path: &Path) -> PathBuf {
+    let normalized = normalize_lexical_path(path);
+    #[cfg(target_os = "macos")]
+    {
+        map_macos_system_prefix(&normalized).into_owned()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        normalized
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn apply_macos_system_prefix_to_parts(has_root: bool, parts: &mut Vec<(OsString, bool)>) -> bool {
+    if has_root
+        && parts
+            .first()
+            .is_some_and(|(seg, _)| seg == "tmp" || seg == "var" || seg == "etc")
+    {
+        parts.insert(0, (OsString::from("private"), true));
+        return true;
+    }
+    false
+}
+
 fn escape_glob_literal(segment: &str) -> String {
     let mut escaped = String::with_capacity(segment.len());
     for ch in segment.chars() {
@@ -409,7 +461,14 @@ pub struct CompiledTrustRule {
 
 impl CompiledTrustRule {
     /// Returns `true` if this rule applies to `normalized_candidate` (or unconditionally if _carte blanche_).
+    ///
+    /// Expects `normalized_candidate` to be lexically normalized.
     pub fn matches(&self, normalized_candidate: &Path) -> bool {
+        #[cfg(target_os = "macos")]
+        let candidate_cow = map_macos_system_prefix(normalized_candidate);
+        #[cfg(target_os = "macos")]
+        let normalized_candidate = candidate_cow.as_ref();
+
         match &self.matcher {
             TrustMatcher::Any => true,
             TrustMatcher::Exact(exact) => normalized_candidate == exact,
@@ -504,6 +563,13 @@ pub fn compile_trust_rule(
         .to_str()
         .ok_or_else(|| format!("Trust path '{}' resolves to non-UTF-8 path", raw_path))?
         .to_string();
+
+    #[cfg(target_os = "macos")]
+    let normalized_buf = if apply_macos_system_prefix_to_parts(has_root, &mut parts) {
+        build_path_from_parts(has_root, &parts)
+    } else {
+        normalized_buf
+    };
 
     let is_literal_segment = |seg: &OsString, from_prefix: bool| -> Result<bool, String> {
         let seg_str = seg
@@ -656,7 +722,7 @@ impl TrustPolicy {
             ConfigLayer::Workspace => &self.workspace_rules,
         };
 
-        let normalized = normalize_lexical_path(candidate_path);
+        let normalized = normalize_for_matching(candidate_path);
         for rule in rules.iter().rev() {
             if rule.matches(&normalized) {
                 return rule.mode;

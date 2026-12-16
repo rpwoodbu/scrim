@@ -1073,7 +1073,7 @@ pub fn load_config_internal(
 ) -> Result<Config, Box<dyn std::error::Error>> {
     let mut config = Config::default();
 
-    let norm_sys = normalize_lexical_path(system_config_path);
+    let norm_sys = normalize_for_matching(system_config_path);
     let system_exists = system_config_path.exists();
     let mut policy = TrustPolicy::new(system_exists);
 
@@ -1098,7 +1098,7 @@ pub fn load_config_internal(
     // 2. User-Level Configuration (XDG Base Directory Specification)
     let user_config_dir = resolve_config_dir(xdg_config_env, home_dir);
     let user_config_path = user_config_dir.join("scrim/scrim.yaml");
-    let norm_user = normalize_lexical_path(&user_config_path);
+    let norm_user = normalize_for_matching(&user_config_path);
     if norm_user != norm_sys && user_config_path.exists() {
         load_layer_file_with_trust(
             &user_config_path,
@@ -1119,7 +1119,7 @@ pub fn load_config_internal(
 
     loop {
         let config_file = current.join("scrim.yaml");
-        let norm_candidate = normalize_lexical_path(&config_file);
+        let norm_candidate = normalize_for_matching(&config_file);
         if norm_candidate != norm_sys && norm_candidate != norm_user && config_file.exists() {
             search_paths.push(config_file);
         }

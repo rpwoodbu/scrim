@@ -48,6 +48,7 @@ rust_test(
     deps = [
         ":fetcher",
         ":hashing",
+        "//tests:test_helpers",
         "@crates//:flate2",
         "@crates//:sha2",
         "@crates//:tar",

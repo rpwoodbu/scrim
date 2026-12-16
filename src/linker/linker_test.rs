@@ -358,10 +358,16 @@ fn test_create_links_validates_all_tools_including_non_host() {
             ..Default::default()
         },
     );
-    // Invalid tool for non-host platform (macos-aarch64 has url without digest)
+    // Invalid tool for non-host platform (has url without digest)
+    let host = config::Platform::host().unwrap();
+    let non_host_platform = if host.os == config::Os::Linux {
+        "macos-aarch64"
+    } else {
+        "linux-x86_64"
+    };
     let mut non_host_platforms = std::collections::BTreeMap::new();
     non_host_platforms.insert(
-        "macos-aarch64".to_string(),
+        non_host_platform.to_string(),
         config::PlatformToolConfig {
             url: Some("https://example.com/mac.tar.gz".to_string()),
             ..Default::default()

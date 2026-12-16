@@ -1,5 +1,12 @@
 load("@rules_rust//rust:defs.bzl", "rust_binary")
-load(":transitions.bzl", "opt_musl_binary")
+load(":transitions.bzl", "opt_release_binary")
+
+opt_release_binary(
+    name = "scrim_bench",
+    testonly = True,
+    target = ":scrim_bench_bin",
+    visibility = ["//visibility:public"],
+)
 
 rust_binary(
     name = "scrim_bench_bin",
@@ -18,11 +25,4 @@ rust_binary(
         "@crates//:criterion",
         "@crates//:tempfile",
     ],
-)
-
-opt_musl_binary(
-    name = "scrim_bench",
-    testonly = True,
-    target = ":scrim_bench_bin",
-    visibility = ["//visibility:public"],
 )

@@ -1,13 +1,17 @@
 # Do not discover local toolchains
 common --repo_env=BAZEL_DO_NOT_DETECT_CPP_TOOLCHAIN=1
+common --enable_platform_specific_config
 
-# Default build target platform inherits host OS/CPU with musl static linking
-build --platforms=//:musl_host
+# Default build target platform: musl static linking on Linux, host on macOS
+build:linux --platforms=//:musl_host
+build:macos --platforms=@platforms//host
 test --platforms=@platforms//host
 
 # Platform configs
 build:linux-x86_64 --platforms=//:x86_64-unknown-linux-musl
 build:linux-aarch64 --platforms=//:aarch64-unknown-linux-musl
+build:darwin-arm64 --platforms=//:aarch64-apple-darwin
+build:darwin-x86_64 --platforms=//:x86_64-apple-darwin
 
 # Configure workspace status script for binary stamping
 build --workspace_status_command=tools/workspace_status.sh

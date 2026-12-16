@@ -4,7 +4,7 @@ use std::io::{self, Write};
 use archive::{ArchiveFormat, extract_and_prepare_archive, resolve_relative_bin_path};
 use hashing::HashingWriter;
 use ureq::Agent;
-use ureq::tls::{RootCerts, TlsConfig};
+use ureq::tls::{Certificate, PemItem, RootCerts, TlsConfig, parse_pem};
 
 fn cached_urls_contain(url_file: &Path, url: &str) -> bool {
     if let Ok(content) = fs::read_to_string(url_file) {
@@ -61,6 +61,37 @@ pub struct FetchOutcome {
     pub fetched: bool,
 }
 
+fn resolve_root_certs(ssl_cert_file: Option<&Path>) -> Result<RootCerts, Box<dyn std::error::Error>> {
+    match ssl_cert_file {
+        Some(path) => {
+            let pem_bytes = fs::read(path).map_err(|e| {
+                format!("Failed to read SSL_CERT_FILE '{}': {}", path.display(), e)
+            })?;
+            let mut certs: Vec<Certificate<'static>> = Vec::new();
+            for item in parse_pem(&pem_bytes) {
+                if let PemItem::Certificate(cert) = item.map_err(|e| {
+                    format!(
+                        "Failed to parse PEM certificate from SSL_CERT_FILE '{}': {}",
+                        path.display(),
+                        e
+                    )
+                })? {
+                    certs.push(cert);
+                }
+            }
+            if certs.is_empty() {
+                return Err(format!(
+                    "SSL_CERT_FILE '{}' contains no PEM certificates",
+                    path.display()
+                )
+                .into());
+            }
+            Ok(RootCerts::new_with_certs(&certs))
+        }
+        None => Ok(RootCerts::PlatformVerifier),
+    }
+}
+
 /// Ensures the requested tool is cached, returning its path and whether a network/file fetch occurred.
 pub fn fetch_tool_with_status(
     tool_name: &str,
@@ -70,6 +101,7 @@ pub fn fetch_tool_with_status(
     digest_value: &str,
     archive_path: Option<&str>,
     base_cache_dir: &Path,
+    ssl_cert_file: Option<&Path>,
 ) -> Result<FetchOutcome, Box<dyn std::error::Error>> {
     layout::validate_cache_tool_name(tool_name)?;
     layout::validate_cache_tool_name(cache_tool_name)?;
@@ -103,11 +135,12 @@ pub fn fetch_tool_with_status(
         let mut file = File::open(local_path)?;
         io::copy(&mut file, &mut hw)?;
     } else {
+        let root_certs = resolve_root_certs(ssl_cert_file)?;
         logger::scrim_progress!("Downloading {}...", tool_name);
         let agent: Agent = Agent::config_builder()
             .tls_config(
                 TlsConfig::builder()
-                    .root_certs(RootCerts::PlatformVerifier)
+                    .root_certs(root_certs)
                     .build(),
             )
             .build()
@@ -187,6 +220,7 @@ pub fn fetch_tool_with_status(
     })
 }
 
+/// Ensures the requested tool is cached using the host system trust store (`ssl_cert_file = None`).
 pub fn fetch_tool(
     tool_name: &str,
     cache_tool_name: &str,
@@ -204,6 +238,7 @@ pub fn fetch_tool(
         digest_value,
         archive_path,
         base_cache_dir,
+        None,
     )
     .map(|outcome| outcome.path)
 }

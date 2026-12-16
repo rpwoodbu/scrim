@@ -8,6 +8,7 @@ rust_test(
     deps = [
         ":test_helpers",
         "//src/version",
+        "@crates//:sha2",
         "@crates//:tempfile",
     ],
 )

@@ -3,16 +3,28 @@ name: CI/CD
 on:
   push:
     branches:
-      - main
+      - '**'
     tags:
       - 'v*'
 
 jobs:
-  release:
-    name: Build and Release
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
+  build:
+    name: Build and Test (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux
+            os: ubuntu-24.04
+            test_targets: //... //tests:performance_validation_test
+            artifact_name: scrim-linux
+            configs: linux-x86_64 linux-aarch64
+          - name: Darwin
+            os: macos-15
+            test_targets: //...
+            artifact_name: scrim-darwin
+            configs: darwin-arm64 darwin-x86_64
 
     steps:
       - name: Checkout source code
@@ -25,23 +37,43 @@ jobs:
           disk-cache: true
           repository-cache: true
 
-      - name: Run all tests (including performance validation)
-        run: bazel test //... //tests:performance_validation_test
+      - name: Run tests
+        run: bazel test --test_output=errors ${{ matrix.test_targets }}
 
       - name: Build release binaries
         run: |
-          bazel build -c opt --stamp --config=linux-x86_64 --remote_download_toplevel //src/bin:scrim
-          cp bazel-bin/src/bin/scrim scrim-linux-x86_64
+          for cfg in ${{ matrix.configs }}; do
+            bazel build -c opt --stamp --config="$cfg" --remote_download_toplevel //src/bin:scrim
+            cp bazel-bin/src/bin/scrim "scrim-$cfg"
+          done
 
-          bazel build -c opt --stamp --config=linux-aarch64 --remote_download_toplevel //src/bin:scrim
-          cp bazel-bin/src/bin/scrim scrim-linux-aarch64
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: scrim-*
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
 
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v3
         with:
           files: |
             scrim-linux-x86_64
             scrim-linux-aarch64
+            scrim-darwin-arm64
+            scrim-darwin-x86_64
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

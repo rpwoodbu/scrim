@@ -11,13 +11,13 @@
 
 - **Layered version management:** `scrim.yaml` files define precisely which version of each tool to invoke based on the current working directory. All found `scrim.yaml` files are layered, with more local configuration taking precedence. See [Configuration](#configuration).
 - **Remote tool fetching:** Rather than maintain locally-installed tools, Scrim can fetch them from the network. It downloads the archive or package (`.tar.gz`, `.tgz`, `.zip`, `.tar.xz`, `.txz`, `.xz`, `.AppImage`) or standalone binary, unpacks it into a local cache (extracting Type 2 AppImages natively without requiring FUSE), and executes the binary directly from the cache. Multiple versions of the same tool may be cached simultaneously. Downloads are hardened with a cryptographic digest (`sha256` or `sha512`), improving security and reproducibility.
-- **Easy installation:** Scrim is a single statically-linked binary. Tool links in your path can be automatically populated and kept in sync using `scrim links <DIR>`. There are no shell hooks; this will work in any shell and without user configuration.
+- **Easy installation:** Scrim is a single self-contained binary (statically linked on Linux). Tool links in your path can be automatically populated and kept in sync using `scrim links <DIR>`. There are no shell hooks; this will work in any shell and without user configuration.
 - **Non-blocking telemetry:** Get usage telemetry for the tools that are run, including full invocation information (coming soon). Telemetry is only performed once the proxied tool is called, removing telemetry from the critical path.
-- **Low overhead:** Scrim adds less than 2 milliseconds to the tool invocation.
+- **Low overhead:** Scrim adds less than 2 milliseconds to the tool invocation on Linux (reducing macOS process-launch overhead, including Apple code signing/notarization, is tracked as future work in [DESIGN.md](DESIGN.md)).
 
 ## Installation
 
-1. Download the executable (e.g., `scrim-linux-x86_64` or `scrim-linux-aarch64`) from the latest GitHub Release.
+1. Download the executable (e.g., `scrim-linux-x86_64`, `scrim-linux-aarch64`, `scrim-darwin-arm64`, or `scrim-darwin-x86_64`) from the latest GitHub Release.
 2. Install the downloaded binary to a stable directory in your `PATH` (e.g., `/usr/local/bin`):
    ```bash
    sudo install -m 755 scrim-linux-x86_64 /usr/local/bin/scrim
@@ -176,7 +176,7 @@ However, Scrim is specifically designed to solve **enterprise fleet deployment**
 
 Scrim is fundamentally built on a **pure shim architecture** because it must intercept every single execution to provide its core enterprise feature: **invocation telemetry**. If Scrim simply modified your shell's `$PATH` (like `mise activate` or `direnv` do), the OS would execute the binary directly. This would bypass Scrim entirely, making reliable telemetry gathering challenging. 
 
-Because Scrim is forced to sit in the critical path of every tool invocation, **relentless optimization for speed is existential**. This is why Scrim is written in Rust, uses native OS symlinks instead of Bash scripts, and safely `fork()`s its telemetry reporting into the background. It is aggressively engineered to add fewer than 2 milliseconds of latency per execution.
+Because Scrim is forced to sit in the critical path of every tool invocation, **relentless optimization for speed is existential**. This is why Scrim is written in Rust, uses native OS symlinks instead of Bash scripts, and safely `fork()`s its telemetry reporting into the background. On Linux, it is aggressively engineered to add fewer than 2 milliseconds of latency per execution; reducing macOS process-launch overhead (including Apple Developer ID code signing/notarization and avoiding eager Apple framework linkage on the hot path) is tracked as future work in [DESIGN.md](DESIGN.md).
 
 However, a shim architecture carries an inherent, cumulative trade-off. If you use Scrim to manage a high-frequency compiler (like `gcc` or `rustc`) that a build tool might invoke 10,000 times during compilation, that tiny 2ms overhead will still add 20 seconds to your build time. While noticeable, this is drastically better than the multiple minutes of overhead introduced by other, slower shim architectures. Because Scrim's overhead is so tightly constrained, it remains tolerable.
 

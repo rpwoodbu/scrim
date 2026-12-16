@@ -49,6 +49,7 @@ struct AppEnvironment {
     xdg_state_home: Option<PathBuf>,
     path: Option<std::ffi::OsString>,
     current_exe: Option<PathBuf>,
+    ssl_cert_file: Option<PathBuf>,
 }
 
 impl AppEnvironment {
@@ -61,6 +62,9 @@ impl AppEnvironment {
             xdg_state_home: env::var_os("XDG_STATE_HOME").map(PathBuf::from),
             path: env::var_os("PATH"),
             current_exe: env::current_exe().ok(),
+            ssl_cert_file: env::var_os("SSL_CERT_FILE")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from),
         }
     }
 }
@@ -505,6 +509,7 @@ fn fetch_tools(
             &fetch_res.digest.value,
             fetch_res.archive_path.as_deref(),
             &base_cache,
+            app_env.ssl_cert_file.as_deref(),
         ) {
             Ok(outcome) => {
                 if outcome.fetched {
@@ -634,6 +639,7 @@ fn resolve_target_binary_path(
             &fetch_res.digest.value,
             fetch_res.archive_path.as_deref(),
             &base_cache,
+            app_env.ssl_cert_file.as_deref(),
         ) {
             Ok(outcome) => ResolvedBinary {
                 path: outcome.path,

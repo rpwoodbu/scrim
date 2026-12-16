@@ -7,7 +7,12 @@ use std::time::{Duration, Instant};
 use tempfile::tempdir;
 use test_helpers::{find_scrim_bin, write_user_workspace_trust};
 
-const TRUE_PLATFORMS: [(&str, &str); 3] = [
+#[cfg(target_os = "macos")]
+const TRUE_BIN: &str = "/usr/bin/true";
+#[cfg(not(target_os = "macos"))]
+const TRUE_BIN: &str = "/bin/true";
+
+const TRUE_PLATFORMS: [(&str, &str); 4] = [
     (
         "0000000000000000000000000000000000000000000000000000000000000000",
         "https://example.com/downloads/true-1.0.0-linux-x86_64.tar.gz",
@@ -20,17 +25,23 @@ const TRUE_PLATFORMS: [(&str, &str); 3] = [
         "2222222222222222222222222222222222222222222222222222222222222222",
         "https://example.com/downloads/true-1.0.0-macos-aarch64.tar.gz",
     ),
+    (
+        "3333333333333333333333333333333333333333333333333333333333333333",
+        "https://example.com/downloads/true-1.0.0-macos-x86_64.tar.gz",
+    ),
 ];
 
 fn build_realistic_tools_yaml(extra_tool_count: usize) -> String {
     let mut yaml = format!(
-        "telemetry:\n  file: {{}}\ntools:\n  true:\n    template: true_base\n  true_base:\n    archive_path: bin/true\n    platforms:\n      linux-x86_64:\n        url: {x86_url}\n        sha256: {x86_sha}\n      linux-aarch64:\n        url: {arm_url}\n        sha256: {arm_sha}\n      macos-aarch64:\n        url: {mac_url}\n        sha256: {mac_sha}\n",
+        "telemetry:\n  file: {{}}\ntools:\n  true:\n    template: true_base\n  true_base:\n    archive_path: bin/true\n    platforms:\n      linux-x86_64:\n        url: {x86_url}\n        sha256: {x86_sha}\n      linux-aarch64:\n        url: {arm_url}\n        sha256: {arm_sha}\n      macos-aarch64:\n        url: {mac_arm_url}\n        sha256: {mac_arm_sha}\n      macos-x86_64:\n        url: {mac_x86_url}\n        sha256: {mac_x86_sha}\n",
         x86_sha = TRUE_PLATFORMS[0].0,
         x86_url = TRUE_PLATFORMS[0].1,
         arm_sha = TRUE_PLATFORMS[1].0,
         arm_url = TRUE_PLATFORMS[1].1,
-        mac_sha = TRUE_PLATFORMS[2].0,
-        mac_url = TRUE_PLATFORMS[2].1,
+        mac_arm_sha = TRUE_PLATFORMS[2].0,
+        mac_arm_url = TRUE_PLATFORMS[2].1,
+        mac_x86_sha = TRUE_PLATFORMS[3].0,
+        mac_x86_url = TRUE_PLATFORMS[3].1,
     );
 
     for i in 0..extra_tool_count {
@@ -172,7 +183,7 @@ fn run_paired_e2e_iters(
     xdg_state: &Path,
 ) -> Duration {
     let mut direct_cmd = isolated_command(
-        Path::new("/bin/true"),
+        Path::new(TRUE_BIN),
         cwd,
         home,
         xdg_config,
@@ -231,7 +242,9 @@ fn bench_e2e_shim(c: &mut Criterion) {
 
         fs::write(
             repo.join("scrim.yaml"),
-            "telemetry: false\ntools:\n  true:\n    platforms:\n      any:\n        system_path: /bin/true\n",
+            format!(
+                "telemetry: false\ntools:\n  true:\n    platforms:\n      any:\n        system_path: {TRUE_BIN}\n"
+            ),
         )
         .unwrap();
 
@@ -279,7 +292,7 @@ fn bench_e2e_shim(c: &mut Criterion) {
             let cache_key = format!("sha256:{}", digest);
             let cached_bin_dir = tools_cache.join(&cache_key).join("bin");
             fs::create_dir_all(&cached_bin_dir).unwrap();
-            fs::copy("/bin/true", cached_bin_dir.join("true")).unwrap();
+            fs::copy(TRUE_BIN, cached_bin_dir.join("true")).unwrap();
             fs::write(
                 tools_cache.join(format!("{}.url", cache_key)),
                 format!("{}\n", url),

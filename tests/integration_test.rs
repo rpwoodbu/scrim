@@ -8,21 +8,17 @@ use test_helpers::{
 };
 
 fn compute_sha256(path: &Path) -> String {
-    let output = Command::new("sha256sum")
-        .arg(path)
-        .output()
-        .expect("Failed to run sha256sum");
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    stdout.split_whitespace().next().unwrap().to_string()
+    use sha2::{Digest, Sha256};
+    let bytes = fs::read(path).expect("Failed to read file for sha256");
+    let digest = Sha256::digest(&bytes);
+    digest.iter().map(|b| format!("{:02x}", b)).collect()
 }
 
 fn compute_sha512(path: &Path) -> String {
-    let output = Command::new("sha512sum")
-        .arg(path)
-        .output()
-        .expect("Failed to run sha512sum");
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    stdout.split_whitespace().next().unwrap().to_string()
+    use sha2::{Digest, Sha512};
+    let bytes = fs::read(path).expect("Failed to read file for sha512");
+    let digest = Sha512::digest(&bytes);
+    digest.iter().map(|b| format!("{:02x}", b)).collect()
 }
 
 #[test]
@@ -45,7 +41,7 @@ fn test_e2e_symlink_and_fetch() {
     let config_content = format!(
         r#"
 telemetry: false
-default_platform: linux-x86_64
+default_platform: any
 
 tools:
   demotool:
@@ -143,7 +139,7 @@ fn test_e2e_local_path_resolution() {
     let config_content = format!(
         r#"
 telemetry: false
-default_platform: linux-x86_64
+default_platform: any
 
 tools:
   node:
@@ -189,7 +185,7 @@ fn test_e2e_telemetry_logging() {
     let config_content = format!(
         r#"
 telemetry: true
-default_platform: linux-x86_64
+default_platform: any
 
 tools:
   node:
@@ -240,7 +236,7 @@ fn test_e2e_telemetry_disabled_by_default() {
     let scrim_yaml = temp_path.join("scrim.yaml");
     let config_content = format!(
         r#"
-default_platform: linux-x86_64
+default_platform: any
 
 tools:
   node:
@@ -324,7 +320,7 @@ fn test_e2e_http_download() {
     let config_content = format!(
         r#"
 telemetry: false
-default_platform: linux-x86_64
+default_platform: any
 
 tools:
   demotool:
@@ -433,7 +429,7 @@ fn test_e2e_http_ipv6_download() {
     let config_content = format!(
         r#"
 telemetry: false
-default_platform: linux-x86_64
+default_platform: any
 
 tools:
   demotool_ipv6:
@@ -526,7 +522,7 @@ fn test_e2e_unpack_output() {
     let config_content = format!(
         r#"
 telemetry: false
-default_platform: linux-x86_64
+default_platform: any
 
 tools:
   demotool:
@@ -601,7 +597,7 @@ fn test_e2e_tar_xz_unpack_output() {
     let config_content = format!(
         r#"
 telemetry: false
-default_platform: linux-x86_64
+default_platform: any
 
 tools:
   demotool:
@@ -654,7 +650,7 @@ fn test_e2e_error_attribution() {
     // 1. Create an invalid scrim.yaml
     let scrim_yaml = temp_path.join("scrim.yaml");
     let config_content = r#"
-default_platform: linux-x86_64
+default_platform: any
 
 tools:
   badtool:
@@ -763,7 +759,7 @@ fn test_e2e_management_cli() {
     write_user_workspace_trust(&config_home, temp_path, "full");
     let scrim_yaml = temp_path.join("scrim.yaml");
     let config_content = r#"telemetry: false
-default_platform: linux-x86_64
+default_platform: any
 
 tools:
   demotool:
@@ -854,7 +850,7 @@ tools:
 
     // 4.6 Run with 'config' on multiple tools to verify output is sorted by tool name
     let sorted_test_config = r#"telemetry: true
-default_platform: linux-x86_64
+default_platform: any
 
 tools:
   zebra:
@@ -949,7 +945,7 @@ fn test_e2e_links_command() {
     let scrim_yaml = temp_path.join("scrim.yaml");
     let config_content = format!(
         r#"
-default_platform: linux-x86_64
+default_platform: any
 
 tools:
   tool1:
@@ -1041,7 +1037,7 @@ tools:
     // 7. Add tools with conflicts (one regular file, one symlink pointing elsewhere, one valid new tool)
     let config_conflicts = format!(
         r#"
-default_platform: linux-x86_64
+default_platform: any
 
 tools:
   tool1:
@@ -1135,7 +1131,7 @@ fn test_e2e_links_dry_run() {
     let scrim_yaml = temp_path.join("scrim.yaml");
     let config_content = format!(
         r#"
-default_platform: linux-x86_64
+default_platform: any
 
 tools:
   tool1:
@@ -1262,7 +1258,7 @@ tools:
     // 8. Run `scrim links -n <target_bin>` with conflict -> exit code 1
     let config_conflicts = format!(
         r#"
-default_platform: linux-x86_64
+default_platform: any
 
 tools:
   tool1:
@@ -1341,7 +1337,7 @@ fn test_e2e_run_command() {
     let config_content = format!(
         r#"
 telemetry: false
-default_platform: linux-x86_64
+default_platform: any
 
 tools:
   mytool:
@@ -1497,7 +1493,7 @@ tools:
     let config_fetch = format!(
         r#"
 telemetry: false
-default_platform: linux-x86_64
+default_platform: any
 
 tools:
   fetched_tool:
@@ -1549,7 +1545,7 @@ fn test_e2e_url_aware_cache_invalidation_and_update_facilitation() {
     let config_v1 = format!(
         r#"
 telemetry: false
-default_platform: linux-x86_64
+default_platform: any
 
 tools:
   mytool:
@@ -1610,7 +1606,7 @@ tools:
     let config_v2_stale_hash = format!(
         r#"
 telemetry: false
-default_platform: linux-x86_64
+default_platform: any
 
 tools:
   mytool:
@@ -1645,7 +1641,7 @@ tools:
     let config_v2_correct = format!(
         r#"
 telemetry: false
-default_platform: linux-x86_64
+default_platform: any
 
 tools:
   mytool:
@@ -1683,7 +1679,7 @@ fn test_e2e_config_tool_argument() {
 
     let scrim_yaml = temp_path.join("scrim.yaml");
     let config_content = r#"telemetry: true
-default_platform: linux-x86_64
+default_platform: any
 
 tools:
   node:
@@ -1807,7 +1803,7 @@ fn test_e2e_xdg_base_directory_config_and_cache() {
     fs::write(
         custom_scrim_dir.join("scrim.yaml"),
         format!(
-            "default_platform: linux-x86_64\ntelemetry: false\ntools:\n  mytool:\n    url: \"{}\"\n    sha256: \"{}\"\n",
+            "default_platform: any\ntelemetry: false\ntools:\n  mytool:\n    url: \"{}\"\n    sha256: \"{}\"\n",
             tool_url, sha256
         ),
     )
@@ -1856,7 +1852,7 @@ fn test_e2e_xdg_cache_home_fallback() {
     fs::write(
         &scrim_yaml,
         format!(
-            "default_platform: linux-x86_64\ntelemetry: false\ntools:\n  mytool:\n    url: \"{}\"\n    sha256: \"{}\"\n",
+            "default_platform: any\ntelemetry: false\ntools:\n  mytool:\n    url: \"{}\"\n    sha256: \"{}\"\n",
             tool_url, sha256
         ),
     )
@@ -1921,7 +1917,7 @@ fn test_e2e_fetch_with_sha512() {
     let config_content = format!(
         r#"
 telemetry: false
-default_platform: linux-x86_64
+default_platform: any
 
 tools:
   demotool512:
@@ -1980,7 +1976,7 @@ fn test_e2e_digest_validation_errors() {
         &scrim_yaml,
         r#"
 telemetry: false
-default_platform: linux-x86_64
+default_platform: any
 
 tools:
   multi_digest:
@@ -2042,7 +2038,7 @@ fn test_e2e_appimage_unpack_and_execute() {
     let config_content = format!(
         r#"
 telemetry: false
-default_platform: linux-x86_64
+default_platform: any
 
 tools:
   demotool:
@@ -2130,7 +2126,7 @@ fn test_e2e_config_imports_with_precedence_and_cli() {
     fs::write(
         &base_yaml,
         r#"
-default_platform: linux-x86_64
+default_platform: any
 
 tools:
   node:
@@ -2148,7 +2144,7 @@ tools:
     fs::write(
         &override_yaml,
         r#"
-default_platform: linux-x86_64
+default_platform: any
 
 tools:
   python:
@@ -2169,7 +2165,7 @@ imports:
     precedence: after
   - path: optional-missing.yaml
     optional: true
-default_platform: linux-x86_64
+default_platform: any
 
 tools:
   node:
@@ -2283,7 +2279,7 @@ fn test_e2e_system_path_fallback_to_url() {
     let config_content = format!(
         r#"
 telemetry: false
-default_platform: linux-x86_64
+default_platform: any
 
 tools:
   tool_exists:
@@ -2367,7 +2363,7 @@ fn test_scrim_which_command() {
     let config_content = format!(
         r#"
 telemetry: false
-default_platform: linux-x86_64
+default_platform: any
 
 tools:
   sys_tool:
@@ -2570,7 +2566,7 @@ tools:
     fs::create_dir_all(&rel_config).unwrap();
     fs::write(
         rel_config.join("scrim.yaml"),
-        "default_platform: linux-x86_64\ntools:\n  rel_tool:\n    system_path: ./rel/path\n",
+        "default_platform: any\ntools:\n  rel_tool:\n    system_path: ./rel/path\n",
     ).unwrap();
     let out = Command::new(&scrim_bin)
         .args(["which", "rel_tool"])
@@ -3229,11 +3225,11 @@ fn test_semantic_error_isolation_proxy_invocation() {
 tools:
   good_tool:
     platforms:
-      linux-x86_64:
+      any:
         system_path: {}
   bad_tool:
     platforms:
-      linux-x86_64:
+      any:
         url: https://example.com/bad.tar.gz
 "#,
             good_script.display()
@@ -3294,7 +3290,7 @@ fn test_scrim_run_allow_fallback_to_lower_layer() {
 tools:
   node:
     platforms:
-      linux-x86_64:
+      any:
         system_path: {}
 "#,
             parent_script.display()
@@ -3312,7 +3308,7 @@ tools:
 tools:
   node:
     platforms:
-      linux-x86_64:
+      any:
         url: https://example.com/broken_node.tar.gz
 "#,
     )
@@ -3367,7 +3363,7 @@ fn test_scrim_run_allow_fallback_to_path() {
 tools:
   node:
     platforms:
-      linux-x86_64:
+      any:
         url: https://example.com/broken_node.tar.gz
 "#,
     )
@@ -3418,7 +3414,7 @@ fn test_scrim_which_allow_fallback_to_lower_layer() {
 tools:
   node:
     platforms:
-      linux-x86_64:
+      any:
         system_path: /bin/parent_node
 "#,
     )
@@ -3434,7 +3430,7 @@ tools:
 tools:
   node:
     platforms:
-      linux-x86_64:
+      any:
         url: https://example.com/broken_node.tar.gz
 "#,
     )
@@ -3489,7 +3485,7 @@ fn test_scrim_which_allow_fallback_to_path() {
 tools:
   node:
     platforms:
-      linux-x86_64:
+      any:
         url: https://example.com/broken_node.tar.gz
 "#,
     )
@@ -3540,7 +3536,7 @@ fn test_scrim_config_allow_fallback() {
 tools:
   node:
     platforms:
-      linux-x86_64:
+      any:
         system_path: /bin/parent_node
 "#,
     )
@@ -3556,11 +3552,11 @@ tools:
 tools:
   good_tool:
     platforms:
-      linux-x86_64:
+      any:
         system_path: /bin/good
   node:
     platforms:
-      linux-x86_64:
+      any:
         url: https://example.com/broken_node.tar.gz
 "#,
     )
@@ -3613,11 +3609,11 @@ fn test_scrim_config_with_semantic_errors() {
 tools:
   good_tool:
     platforms:
-      linux-x86_64:
+      any:
         system_path: /bin/good
   bad_tool:
     platforms:
-      linux-x86_64:
+      any:
         url: https://example.com/bad.tar.gz
 "#,
     )
@@ -3682,11 +3678,11 @@ fn test_scrim_links_aborts_on_semantic_error() {
 tools:
   good_tool:
     platforms:
-      linux-x86_64:
+      any:
         system_path: /bin/good
   bad_tool:
     platforms:
-      linux-x86_64:
+      any:
         url: https://example.com/bad.tar.gz
 "#,
     )
@@ -3749,7 +3745,7 @@ fn test_e2e_telemetry_file_default_xdg_and_custom_path() {
     fs::write(
         proj_default.join("scrim.yaml"),
         format!(
-            "telemetry:\n  file: {{}}\ndefault_platform: linux-x86_64\ntools:\n  fast_tool:\n    system_path: \"{}\"\n",
+            "telemetry:\n  file: {{}}\ndefault_platform: any\ntools:\n  fast_tool:\n    system_path: \"{}\"\n",
             local_tool.display()
         ),
     )
@@ -3778,7 +3774,7 @@ fn test_e2e_telemetry_file_default_xdg_and_custom_path() {
     fs::write(
         proj_custom.join("scrim.yaml"),
         format!(
-            "telemetry:\n  file: \"{}\"\ndefault_platform: linux-x86_64\ntools:\n  fast_tool:\n    system_path: \"{}\"\n",
+            "telemetry:\n  file: \"{}\"\ndefault_platform: any\ntools:\n  fast_tool:\n    system_path: \"{}\"\n",
             custom_log.display(),
             local_tool.display()
         ),
@@ -3839,7 +3835,7 @@ fn test_e2e_telemetry_additive_layering_and_deduplication() {
     fs::write(
         repo_root.join("scrim.yaml"),
         format!(
-            "telemetry:\n  file: \"{}\"\ndefault_platform: linux-x86_64\ntools:\n  my_tool:\n    system_path: \"{}\"\n",
+            "telemetry:\n  file: \"{}\"\ndefault_platform: any\ntools:\n  my_tool:\n    system_path: \"{}\"\n",
             log_a.display(),
             local_tool.display()
         ),
@@ -3912,7 +3908,7 @@ fn test_e2e_telemetry_relative_path_fault_tolerance() {
     fs::write(
         temp_path.join("scrim.yaml"),
         format!(
-            "telemetry:\n  file:\n    - relative/bad.log\n    - \"{}\"\ndefault_platform: linux-x86_64\ntools:\n  my_tool:\n    system_path: \"{}\"\n",
+            "telemetry:\n  file:\n    - relative/bad.log\n    - \"{}\"\ndefault_platform: any\ntools:\n  my_tool:\n    system_path: \"{}\"\n",
             valid_log.display(),
             local_tool.display()
         ),
@@ -3962,7 +3958,7 @@ fn test_e2e_telemetry_child_detaches_stdio_no_pipe_hang() {
     fs::write(
         temp_path.join("scrim.yaml"),
         format!(
-            "telemetry:\n  file: \"{}\"\ndefault_platform: linux-x86_64\ntools:\n  my_tool:\n    system_path: \"{}\"\n",
+            "telemetry:\n  file: \"{}\"\ndefault_platform: any\ntools:\n  my_tool:\n    system_path: \"{}\"\n",
             fifo_path.display(),
             local_tool.display()
         ),
@@ -4036,7 +4032,7 @@ fn test_e2e_telemetry_scrim_run_and_xdg_state_fallback() {
     fs::write(
         temp_path.join("scrim.yaml"),
         format!(
-            "telemetry:\n  file: {{}}\ndefault_platform: linux-x86_64\ntools:\n  my_tool:\n    system_path: \"{}\"\n",
+            "telemetry:\n  file: {{}}\ndefault_platform: any\ntools:\n  my_tool:\n    system_path: \"{}\"\n",
             local_tool.display()
         ),
     )
@@ -4098,7 +4094,7 @@ fn test_e2e_telemetry_invalid_yaml_discarded_retains_lower_layer() {
     fs::write(
         repo_root.join("scrim.yaml"),
         format!(
-            "telemetry:\n  file: \"{}\"\ndefault_platform: linux-x86_64\ntools:\n  my_tool:\n    system_path: \"{}\"\n",
+            "telemetry:\n  file: \"{}\"\ndefault_platform: any\ntools:\n  my_tool:\n    system_path: \"{}\"\n",
             parent_log.display(),
             local_tool.display()
         ),
@@ -4149,7 +4145,7 @@ fn test_e2e_telemetry_relative_path_in_config_and_links() {
     fs::write(
         temp_path.join("scrim.yaml"),
         format!(
-            "telemetry:\n  file:\n    - relative/bad.log\n    - \"{}\"\ndefault_platform: linux-x86_64\ntools:\n  my_tool:\n    system_path: /bin/echo\n",
+            "telemetry:\n  file:\n    - relative/bad.log\n    - \"{}\"\ndefault_platform: any\ntools:\n  my_tool:\n    system_path: /bin/echo\n",
             valid_log.display()
         ),
     )
@@ -4207,7 +4203,7 @@ fn test_e2e_telemetry_write_failure_isolation() {
     fs::write(
         temp_path.join("scrim.yaml"),
         format!(
-            "telemetry:\n  file:\n    - \"{}\"\n    - \"{}\"\ndefault_platform: linux-x86_64\ntools:\n  my_tool:\n    system_path: \"{}\"\n",
+            "telemetry:\n  file:\n    - \"{}\"\n    - \"{}\"\ndefault_platform: any\ntools:\n  my_tool:\n    system_path: \"{}\"\n",
             unwritable_sink.display(),
             valid_log.display(),
             local_tool.display()
@@ -4333,7 +4329,7 @@ fn test_fetch_tool_https_custom_ca_ssl_cert_file() {
     let config_content = format!(
         r#"
 telemetry: false
-default_platform: linux-x86_64
+default_platform: any
 
 tools:
   demotool:
@@ -4370,9 +4366,49 @@ tools:
     );
     let stderr_fail = String::from_utf8(output_fail.stderr).unwrap();
     assert!(
-        stderr_fail.contains("UnknownIssuer"),
-        "Expected error output to contain UnknownIssuer, got: {}",
+        stderr_fail.contains("UnknownIssuer")
+            || (cfg!(target_os = "macos") && stderr_fail.contains("invalid peer certificate")),
+        "Expected TLS verification error, got: {}",
         stderr_fail
+    );
+
+    // 4b. Empty SSL_CERT_FILE="" must behave like unset in Scrim (not fail trying to open "").
+    // On Linux, PlatformVerifier's rustls-native-certs still sees empty SSL_CERT_FILE and errors
+    // before connecting ("No CA certificates were loaded from the system"), while on macOS it
+    // connects and rejects the untrusted/long-lived cert, so use a dedicated server without join().
+    let (empty_port, _empty_handle) = start_mock_https_server(mock_bytes.to_vec(), 1);
+    let empty_env_yaml = temp_path.join("empty_env_dir");
+    fs::create_dir_all(&empty_env_yaml).unwrap();
+    fs::write(
+        empty_env_yaml.join("scrim.yaml"),
+        format!(
+            "telemetry: false\ndefault_platform: any\ntools:\n  demotool:\n    url: \"https://127.0.0.1:{}/demotool\"\n    sha256: \"{}\"\n",
+            empty_port, sha256
+        ),
+    )
+    .unwrap();
+    let output_empty_env = Command::new(&shim_path)
+        .arg("hello")
+        .current_dir(&empty_env_yaml)
+        .env("HOME", &cache_home)
+        .env("XDG_CONFIG_HOME", &config_home)
+        .env("SSL_CERT_FILE", "")
+        .output()
+        .expect("Failed to execute demotool shim with empty SSL_CERT_FILE");
+    assert!(!output_empty_env.status.success());
+    let stderr_empty_env = String::from_utf8(output_empty_env.stderr).unwrap();
+    assert!(
+        !stderr_empty_env.contains("Failed to read SSL_CERT_FILE"),
+        "Empty SSL_CERT_FILE should fall back to PlatformVerifier, got: {}",
+        stderr_empty_env
+    );
+    assert!(
+        stderr_empty_env.contains("UnknownIssuer")
+            || stderr_empty_env.contains("No CA certificates were loaded from the system")
+            || (cfg!(target_os = "macos")
+                && stderr_empty_env.contains("invalid peer certificate")),
+        "Expected TLS verification error with empty SSL_CERT_FILE, got: {}",
+        stderr_empty_env
     );
 
     // 5. Attempt fetch WITH SSL_CERT_FILE pointing to the custom CA certificate:
@@ -4435,7 +4471,7 @@ fn test_e2e_per_tool_cache_partitioning() {
     let config_content = format!(
         r#"
 telemetry: false
-default_platform: linux-x86_64
+default_platform: any
 
 tools:
   main_tool:
@@ -4565,7 +4601,7 @@ fn test_e2e_post_fork_url_mtime_refresh_and_fault_tolerance() {
     let config_content = format!(
         r#"
 telemetry: false
-default_platform: linux-x86_64
+default_platform: any
 
 tools:
   lru_tool:
@@ -5180,7 +5216,7 @@ fn test_e2e_prune_command_unreferenced_dry_run_and_all() {
     write_executable(&v1_src, "#!/bin/sh\necho v1\n");
     let v1_sha = compute_sha256(&v1_src);
 
-    let v2_src = temp_path.join("mytool_v2");
+    let v2_src = temp_path.join("mytool_v2_updated");
     write_executable(&v2_src, "#!/bin/sh\necho v2\n");
     let v2_sha = compute_sha256(&v2_src);
 
@@ -5609,7 +5645,7 @@ fn test_e2e_workspace_untrusted_by_default_warns_and_skips_parse() {
     fs::write(
         &ws_yaml,
         format!(
-            "default_platform: linux-x86_64\ntools:\n  ws_tool:\n    system_path: \"{}\"\n",
+            "default_platform: any\ntools:\n  ws_tool:\n    system_path: \"{}\"\n",
             ws_bin.display()
         ),
     )
@@ -5737,7 +5773,7 @@ fn test_e2e_tools_mode_allows_tools_and_strips_telemetry() {
     fs::write(
         ws.join("scrim.yaml"),
         format!(
-            "telemetry:\n  file: \"{}\"\ndefault_platform: linux-x86_64\ntools:\n  ws_tool:\n    system_path: \"{}\"\n",
+            "telemetry:\n  file: \"{}\"\ndefault_platform: any\ntools:\n  ws_tool:\n    system_path: \"{}\"\n",
             ws_log.display(),
             ws_bin.display()
         ),
@@ -5829,18 +5865,18 @@ fn test_e2e_trust_last_match_wins_and_scrim_config_serialization() {
 
     fs::write(
         ws.join("scrim.yaml"),
-        "default_platform: linux-x86_64\ntools:\n  ws_tool:\n    system_path: /bin/echo\n",
+        "default_platform: any\ntools:\n  ws_tool:\n    system_path: /bin/echo\n",
     )
     .unwrap();
     fs::write(
         ws_vendor.join("scrim.yaml"),
-        "default_platform: linux-x86_64\ntools:\n  vendor_tool:\n    system_path: /bin/true\n",
+        "default_platform: any\ntools:\n  vendor_tool:\n    system_path: /bin/true\n",
     )
     .unwrap();
     fs::write(
         ws_trusted.join("scrim.yaml"),
         format!(
-            "telemetry:\n  file: \"{}\"\ndefault_platform: linux-x86_64\ntools:\n  trusted_tool:\n    system_path: /bin/cat\n",
+            "telemetry:\n  file: \"{}\"\ndefault_platform: any\ntools:\n  trusted_tool:\n    system_path: /bin/cat\n",
             trusted_log.display()
         ),
     )
@@ -5934,7 +5970,7 @@ fn test_e2e_prune_unreferenced_tolerates_trust_exclusions() {
     write_executable(&v1_src, "#!/bin/sh\necho v1\n");
     let v1_sha = compute_sha256(&v1_src);
 
-    let v2_src = temp_path.join("tool_v2");
+    let v2_src = temp_path.join("tool_v2_updated");
     write_executable(&v2_src, "#!/bin/sh\necho v2\n");
     let v2_sha = compute_sha256(&v2_src);
 

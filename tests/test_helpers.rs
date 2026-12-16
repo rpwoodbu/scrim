@@ -127,7 +127,7 @@ pub fn create_fake_appimage(path: &Path, files: &[(&str, &[u8], u16)], symlinks:
 pub fn write_executable(path: &Path, content: impl AsRef<[u8]>) {
     let mut child = std::process::Command::new("sh")
         .arg("-c")
-        .arg("cat > \"$1\" && chmod 755 -- \"$1\"")
+        .arg("cat > \"$1\" && chmod -- 755 \"$1\"")
         .arg("--")
         .arg(path)
         .stdin(std::process::Stdio::piped())
